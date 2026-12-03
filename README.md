@@ -14,6 +14,7 @@ Open a YearWeGo backup on your own computer, without the app. You get your Logbo
 3. Choose your backup file, type your passphrase, and select **Open**. Two steps take a few seconds each while your passphrase unlocks the backup and then your words.
 4. Read and play your entries, or select **Download everything** for one zip with:
    - `recordings/<date>-<kind>.aac`, every recording as an AAC audio file;
+   - `covers/<date>-journey.jpg` and `covers/<date>-milestone.jpg`, each photo you chose as a cover, as a JPEG image;
    - `logbook.md`, every day in words, newest first, with where you’re headed at the top;
    - `logbook.json`, the same as plain JSON.
 
@@ -25,7 +26,7 @@ If your backup was made before October 2, 2026, right after you replaced a lost 
 
 The SHA-256 of `dist/yearwego-reader.html` for this version is:
 
-<!-- sha256 -->`bd39014f0f0db4c68153ae095d8d96f225181181cbd5fda8afa85e0e48bdc267`<!-- /sha256 -->
+<!-- sha256 -->`cf8b3d0f65c4178407d1056420cdf86b70e77ff8ec402815057e89189fe4f15a`<!-- /sha256 -->
 
 On a Mac or Linux: `shasum -a 256 yearwego-reader.html`. On Windows: `certutil -hashfile yearwego-reader.html SHA256`.
 
@@ -33,9 +34,9 @@ On a Mac or Linux: `shasum -a 256 yearwego-reader.html`. On Windows: `certutil -
 
 You don’t have to take our word for any of this. Everything the page does can be checked.
 
-- **Read the code.** `src/` is about 2,450 lines of TypeScript and 1,150 lines of CSS.
-  - `src/core/` (about 1,500 lines) is the reader itself, with no DOM: open the archive, check the manifest, unlock the keys, read the database, decrypt words and audio, and build the export.
-  - `src/ui/` (about 950 lines) is the one page: the form, the opening steps, your Logbook, the players, the theme switch, and the download. `src/ui/icons.ts` holds the wordmark and the Lucide icons as SVG path data.
+- **Read the code.** `src/` is about 3,100 lines of TypeScript and 1,200 lines of CSS.
+  - `src/core/` (about 2,100 lines) is the reader itself, with no DOM: open the archive, check the manifest, unlock the keys, read the database, decrypt words, audio, and cover photos, and build the export.
+  - `src/ui/` (about 1,050 lines) is the one page: the form, the opening steps, your Logbook, the players, the theme switch, and the download. `src/ui/icons.ts` holds the wordmark and the Lucide icons as SVG path data.
   - The built page carries this code unminified, with its names and layout, so what you read in `src/` is what you’ll find in the file.
 - **Rebuild it.** `npm ci && npm run build` makes a byte-for-byte identical `dist/yearwego-reader.html`, with the SHA-256 above.
 - **Check the live copy.** `curl -o page.html https://reader.yearwego.com/ && npm run verify -- page.html` compares it with this repository, offline:

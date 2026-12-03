@@ -1,5 +1,6 @@
 import {
   countLine,
+  coverPhotoPosition,
   localDate,
   longDate,
   outcomeWords,
@@ -584,6 +585,21 @@ function wordsFor(entry: Entry, className = 'words'): HTMLElement {
   return h('p', { class: 'missing' }, 'Not transcribed. Play the recording to hear it.');
 }
 
+// The cover's shape in the reader; the page sets it in CSS too (`.cover-photo`).
+const COVER_ASPECT = 16 / 9;
+
+/** A milestone's own photo, or its journey's, filling a banner placed as the app placed it. */
+function coverPhotoFor(aim: Aim): HTMLElement | null {
+  const photo = aim.coverPhoto;
+  if (!photo) return null;
+  const whose = photo.of === 'journey' ? 'The journey’s cover photo' : 'Cover photo';
+  if (!photo.jpeg) return h('p', { class: 'missing' }, `${whose} couldn’t be opened.`);
+  const url = URL.createObjectURL(new Blob([photo.jpeg as BlobPart], { type: 'image/jpeg' }));
+  blobUrls.push(url);
+  const { x, y } = coverPhotoPosition(photo, COVER_ASPECT);
+  return h('img', { class: 'cover-photo', src: url, alt: whose, style: `object-position: ${x}% ${y}%` });
+}
+
 /** A milestone's counts, one line each. */
 function countsFor(aim: Aim): HTMLElement | null {
   if (aim.counts.length === 0) return null;
@@ -603,6 +619,7 @@ function currentAimCard(backup: OpenedBackup, aim: Aim | undefined): HTMLElement
     'article',
     { class: 'aim-card', 'aria-labelledby': 'aim-label' },
     label,
+    coverPhotoFor(aim),
     aim.journeyName ? h('p', { class: 'caption' }, aim.journeyName) : null,
     wordsFor(aim.entry),
     playerFor(backup, aim.entry, `where you’re headed, set ${longDate(aim.createdAt)}`),
@@ -614,6 +631,7 @@ function earlierAimCard(backup: OpenedBackup, aim: Aim): HTMLElement {
   return h(
     'article',
     { class: 'entry-card' },
+    coverPhotoFor(aim),
     h(
       'p',
       { class: 'caption' },
@@ -752,7 +770,9 @@ function renderLogbook(backup: OpenedBackup) {
     h(
       'p',
       { class: 'lede' },
-      'Download everything saves one zip file with every recording as an .aac audio file, every day in words (logbook.md), and the same in JSON (logbook.json).',
+      backup.aims.some((aim) => aim.coverPhoto?.jpeg)
+        ? 'Download everything saves one zip file with every recording as an .aac audio file, each cover photo as a .jpg image, every day in words (logbook.md), and the same in JSON (logbook.json).'
+        : 'Download everything saves one zip file with every recording as an .aac audio file, every day in words (logbook.md), and the same in JSON (logbook.json).',
     ),
     status,
     problemsNotice(backup),

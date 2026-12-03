@@ -143,6 +143,8 @@ export const aad = {
   dataKey: (cryptoKeyId: string) => `v1|crypto_key.data_encryption_key|${cryptoKeyId}`,
   transcript: (transcriptId: string) => `v1|transcript.text|${transcriptId}`,
   journeyName: (journeyId: string) => `v1|journey.name|${journeyId}`,
+  coverPhoto: (coverPhotoId: string, cryptoKeyId: string) =>
+    `v1|cover_photo.image|${coverPhotoId}|${cryptoKeyId}`,
   audioChunk: (parts: {
     recordingId: string;
     cryptoKeyId: string;
