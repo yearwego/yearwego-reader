@@ -18,8 +18,8 @@ export { localDate, longDate, outcomeWords, timeOfDay } from './export';
 export type { Aim, Day, Entry, Outcome } from './logbook';
 export { countLine, countValue } from './counts';
 export type { Count, CountEntry, CountFormat, CountKind } from './counts';
-export { coverPhotoPosition } from './cover-photos';
-export type { CoverPhoto } from './cover-photos';
+export { coverPhotoPosition } from './photos';
+export type { Photo } from './photos';
 export type { IntegrityProblem, IntegrityReport } from './manifest';
 
 export type BackupInfo = {
@@ -112,7 +112,7 @@ export async function unlockBackup(
       }),
     close: () => {
       keys.wipe();
-      for (const photo of [...builder.coverPhotos.journeys.values(), ...builder.coverPhotos.milestones.values()]) {
+      for (const photo of [...builder.photos.journeys.values(), ...builder.photos.milestones.values()]) {
         photo.jpeg?.fill(0);
       }
       db.close();

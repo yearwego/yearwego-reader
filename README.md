@@ -26,7 +26,7 @@ If your backup was made before October 2, 2026, right after you replaced a lost 
 
 The SHA-256 of `dist/yearwego-reader.html` for this version is:
 
-<!-- sha256 -->`cf8b3d0f65c4178407d1056420cdf86b70e77ff8ec402815057e89189fe4f15a`<!-- /sha256 -->
+<!-- sha256 -->`a8f24b5f3b544325d962e6b04c289b62d1e8b923bbe5135ed6bcd7a22cad36c6`<!-- /sha256 -->
 
 On a Mac or Linux: `shasum -a 256 yearwego-reader.html`. On Windows: `certutil -hashfile yearwego-reader.html SHA256`.
 

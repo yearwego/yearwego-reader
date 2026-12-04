@@ -82,11 +82,11 @@ function planFileNames(aims: Aim[], days: Day[]): FilePlan {
 
 /** `covers/<yyyy-mm-dd>-<journey|milestone>.jpg`, by the day the photo was chosen, numbered when
  *  one repeats. Each photo once, though a journey's shows on each of its milestones. */
-function planCoverPhotos(aims: Aim[]): Map<string, { path: string; jpeg: Uint8Array }> {
+function planPhotos(aims: Aim[]): Map<string, { path: string; jpeg: Uint8Array }> {
   const plan = new Map<string, { path: string; jpeg: Uint8Array }>();
   const used = new Set<string>();
   const photos = aims
-    .map((aim) => aim.coverPhoto)
+    .map((aim) => aim.photo)
     .filter((photo): photo is NonNullable<typeof photo> => !!photo?.jpeg)
     .sort((a, b) => a.createdAt - b.createdAt);
   for (const photo of photos) {
@@ -100,10 +100,10 @@ function planCoverPhotos(aims: Aim[]): Map<string, { path: string; jpeg: Uint8Ar
   return plan;
 }
 
-function coverPhotoMarkdown(aim: Aim, written: Map<string, string>): string | null {
-  if (!aim.coverPhoto) return null;
-  const file = written.get(aim.coverPhoto.id);
-  const whose = aim.coverPhoto.of === "journey" ? "The journey’s cover photo" : "Cover photo";
+function photoMarkdown(aim: Aim, written: Map<string, string>): string | null {
+  if (!aim.photo) return null;
+  const file = written.get(aim.photo.id);
+  const whose = aim.photo.of === "journey" ? "The journey’s cover photo" : "Cover photo";
   return file ? `${whose}: [${file}](${file})` : `_${whose} couldn’t be opened._`;
 }
 
@@ -154,7 +154,7 @@ export function buildExport(source: ExportSource): Uint8Array {
     written.set(entry.recordingId, path);
   }
 
-  for (const [id, photo] of planCoverPhotos(source.aims)) {
+  for (const [id, photo] of planPhotos(source.aims)) {
     files.push({ path: photo.path, data: photo.jpeg, compress: false });
     written.set(id, photo.path);
   }
@@ -204,7 +204,7 @@ export function buildMarkdown(
       .filter(Boolean)
       .join(" · ");
     out.push(`### ${heading}`, "", `${status.join("; ")}.`, "");
-    const photoLine = coverPhotoMarkdown(aim, written);
+    const photoLine = photoMarkdown(aim, written);
     if (photoLine) out.push(photoLine, "");
     out.push(
       entryMarkdown(aim.entry, written.get(aim.entry.recordingId) ?? null),
@@ -286,8 +286,8 @@ export function buildJson(
       whereYoureHeaded: source.aims.map((aim, index) => ({
         current: index === 0 && aim.closedAt === null,
         journey: aim.journeyName,
-        coverPhoto: aim.coverPhoto
-          ? { of: aim.coverPhoto.of, file: written.get(aim.coverPhoto.id) ?? null }
+        photo: aim.photo
+          ? { of: aim.photo.of, file: written.get(aim.photo.id) ?? null }
           : null,
         counts: aim.counts.map((count) => ({
           name: count.name,

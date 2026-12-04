@@ -18,7 +18,7 @@ import {
   fixture,
   GOLDEN,
   GOLDEN_COUNTS,
-  GOLDEN_COVER_PHOTOS,
+  GOLDEN_PHOTOS,
   GOLDEN_NO_MILESTONES,
   GOLDEN_SECOND_PASSPHRASE,
   GOLDEN_SEPARATE_NONCES,
@@ -363,22 +363,22 @@ describe('a golden archive with cover photos (spec §8.3)', () => {
 
   beforeAll(async () => {
     await ready();
-    archive = await unsealArchive([fixture(GOLDEN_COVER_PHOTOS)], PASSPHRASE);
+    archive = await unsealArchive([fixture(GOLDEN_PHOTOS)], PASSPHRASE);
     backup = await unlockBackup(archive, { loadSql });
   });
 
   it('passes every integrity check', () => {
     expect(backup.integrity.problems).toEqual([]);
-    expect([...archive.entries.keys()].filter((path) => path.startsWith('cover-photos/'))).toHaveLength(2);
+    expect([...archive.entries.keys()].filter((path) => path.startsWith('photos/'))).toHaveLength(2);
   });
 
   it('shows the half marathon’s own photo, and the journey’s on the milestone without one', () => {
     const [current, earlier] = backup.aims;
-    expect(current!.coverPhoto).toMatchObject({ of: 'milestone', focusX: 0.5, focusY: 0.5 });
-    expect(earlier!.coverPhoto).toMatchObject({ of: 'journey', focusX: 0.25, focusY: 0.75 });
-    const jpeg = sodium.from_hex(vectors().cover_photo.jpeg_hex);
-    expect(Array.from(current!.coverPhoto!.jpeg!)).toEqual(Array.from(jpeg));
-    expect(Array.from(earlier!.coverPhoto!.jpeg!)).toEqual(Array.from(jpeg));
+    expect(current!.photo).toMatchObject({ of: 'milestone', focusX: 0.5, focusY: 0.5 });
+    expect(earlier!.photo).toMatchObject({ of: 'journey', focusX: 0.25, focusY: 0.75 });
+    const jpeg = sodium.from_hex(vectors().photo.jpeg_hex);
+    expect(Array.from(current!.photo!.jpeg!)).toEqual(Array.from(jpeg));
+    expect(Array.from(earlier!.photo!.jpeg!)).toEqual(Array.from(jpeg));
   });
 
   it('exports each photo once, named in the Markdown and the JSON', () => {
@@ -390,22 +390,22 @@ describe('a golden archive with cover photos (spec §8.3)', () => {
     expect(markdown).toMatch(/Cover photo: \[covers\/.+-milestone\.jpg\]/);
     expect(markdown).toMatch(/The journey’s cover photo: \[covers\/.+-journey\.jpg\]/);
     const json = JSON.parse(new TextDecoder().decode(files['logbook.json']));
-    expect(json.whereYoureHeaded.map((aim: { coverPhoto: { of: string } }) => aim.coverPhoto.of)).toEqual([
+    expect(json.whereYoureHeaded.map((aim: { photo: { of: string } }) => aim.photo.of)).toEqual([
       'milestone',
       'journey',
     ]);
   });
 
   it('shows no photo, and says so, when its file is damaged', async () => {
-    const damaged = resealWith(fixture(GOLDEN_COVER_PHOTOS), archive, (inner) => {
-      const path = Object.keys(inner).find((name) => name.startsWith('cover-photos/'))!;
+    const damaged = resealWith(fixture(GOLDEN_PHOTOS), archive, (inner) => {
+      const path = Object.keys(inner).find((name) => name.startsWith('photos/'))!;
       const bytes = inner[path]!.slice();
       bytes[bytes.length - 1]! ^= 1;
       inner[path] = bytes;
     });
     const opened = await openBackup([damaged], PASSPHRASE, { loadSql });
     expect(opened.integrity.ok).toBe(false);
-    const photos = opened.aims.map((aim) => aim.coverPhoto);
+    const photos = opened.aims.map((aim) => aim.photo);
     expect(photos.every((photo) => photo !== null)).toBe(true);
     expect(photos.filter((photo) => photo!.jpeg === null)).not.toHaveLength(0);
     expect(opened.aims.map((aim) => aim.entry.text)).toEqual(backup.aims.map((aim) => aim.entry.text));
@@ -413,7 +413,7 @@ describe('a golden archive with cover photos (spec §8.3)', () => {
   });
 
   it('keeps the focus point as near the middle as the photo’s edges allow', () => {
-    const photo = { ...backup.aims[1]!.coverPhoto!, width: 4000, height: 1000 };
+    const photo = { ...backup.aims[1]!.photo!, width: 4000, height: 1000 };
     expect(coverPhotoPosition({ ...photo, focusX: 0.5 }, 16 / 9)).toEqual({ x: 50, y: 50 });
     expect(coverPhotoPosition({ ...photo, focusX: 0 }, 16 / 9)).toEqual({ x: 0, y: 50 });
     expect(coverPhotoPosition({ ...photo, focusX: 0.25 }, 16 / 9).x).toBeGreaterThan(0);
@@ -424,7 +424,7 @@ describe('a golden archive with cover photos (spec §8.3)', () => {
 describe('an archive from before cover photos', () => {
   it('opens with no photos', async () => {
     const opened = await openBackup([fixture(GOLDEN)], PASSPHRASE, { loadSql });
-    expect(opened.aims.every((aim) => aim.coverPhoto === null)).toBe(true);
+    expect(opened.aims.every((aim) => aim.photo === null)).toBe(true);
     opened.close();
   });
 });

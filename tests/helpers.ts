@@ -27,4 +27,4 @@ export const GOLDEN_SECOND_PASSPHRASE = 'golden-second-passphrase.yearwego.backu
 export const GOLDEN_SEPARATE_NONCES = 'golden-separate-nonces.yearwego.backup.zip';
 export const GOLDEN_COUNTS = 'golden-counts.yearwego.backup.zip';
 /** From 2026-12-03: a journey's photo and a milestone's own (spec §8.3). */
-export const GOLDEN_COVER_PHOTOS = 'golden-cover-photos.yearwego.backup.zip';
+export const GOLDEN_PHOTOS = 'golden-photos.yearwego.backup.zip';

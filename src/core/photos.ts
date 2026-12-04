@@ -2,7 +2,7 @@ import { aad, open, splitPacked } from './crypto';
 import { asNumber, asString, type BackupDatabase } from './database';
 import type { KeyRing } from './keys';
 
-export type CoverPhoto = {
+export type Photo = {
   id: string;
   /** Whose photo it is: a milestone shows its journey's when it has none of its own. */
   of: 'journey' | 'milestone';
@@ -16,25 +16,25 @@ export type CoverPhoto = {
   jpeg: Uint8Array | null;
 };
 
-export type CoverPhotos = {
-  journeys: Map<string, CoverPhoto>;
-  milestones: Map<string, CoverPhoto>;
+export type Photos = {
+  journeys: Map<string, Photo>;
+  milestones: Map<string, Photo>;
 };
 
 const unit = (value: number | null) => (value === null ? 0.5 : Math.min(1, Math.max(0, value)));
 
 /** Archives from 2026-12-03 (spec §8.3): each photo is one `YWG1` file under its own key. */
-export function readCoverPhotos(
+export function readPhotos(
   db: BackupDatabase,
   keys: KeyRing,
   innerEntries: Map<string, Uint8Array>,
-): CoverPhotos {
-  const photos: CoverPhotos = { journeys: new Map(), milestones: new Map() };
-  if (!db.hasTable('cover_photos')) return photos;
+): Photos {
+  const photos: Photos = { journeys: new Map(), milestones: new Map() };
+  if (!db.hasTable('photos')) return photos;
   for (const row of db.all(
     `SELECT id, created_at, journey_id, milestone_id, crypto_key_id, src, width, height,
             focus_x, focus_y
-     FROM cover_photos`,
+     FROM photos`,
   )) {
     const id = asString(row.id);
     const keyId = asString(row.crypto_key_id);
@@ -42,7 +42,7 @@ export function readCoverPhotos(
     const journeyId = asString(row.journey_id);
     const milestoneId = asString(row.milestone_id);
     if (!id || !keyId || !src) continue;
-    const photo: CoverPhoto = {
+    const photo: Photo = {
       id,
       of: milestoneId ? 'milestone' : 'journey',
       createdAt: asNumber(row.created_at) ?? 0,
@@ -50,7 +50,7 @@ export function readCoverPhotos(
       height: asNumber(row.height),
       focusX: unit(asNumber(row.focus_x)),
       focusY: unit(asNumber(row.focus_y)),
-      jpeg: openPhoto(keys, innerEntries.get(`cover-photos/${src.split('/').pop()}`), id, keyId),
+      jpeg: openPhoto(keys, innerEntries.get(`photos/${src.split('/').pop()}`), id, keyId),
     };
     if (milestoneId) photos.milestones.set(milestoneId, photo);
     else if (journeyId) photos.journeys.set(journeyId, photo);
@@ -61,19 +61,19 @@ export function readCoverPhotos(
 function openPhoto(
   keys: KeyRing,
   sealed: Uint8Array | undefined,
-  coverPhotoId: string,
+  photoId: string,
   cryptoKeyId: string,
 ): Uint8Array | null {
   if (!sealed) return null;
   const split = splitPacked(sealed);
   const key = keys.dataKey(cryptoKeyId);
   if (!split.ok || !key) return null;
-  return open(key, split.parts.nonce, split.parts.ciphertext, aad.coverPhoto(coverPhotoId, cryptoKeyId));
+  return open(key, split.parts.nonce, split.parts.ciphertext, aad.photo(photoId, cryptoKeyId));
 }
 
 /** The CSS `object-position` that puts the focus point as near the cover's middle as the photo's
  *  edges allow, as the app does, for a photo filling a box of `boxAspect` (width / height). */
-export function coverPhotoPosition(photo: CoverPhoto, boxAspect: number): { x: number; y: number } {
+export function coverPhotoPosition(photo: Photo, boxAspect: number): { x: number; y: number } {
   const percent = (focus: number, overflow: number) => {
     if (overflow <= 1) return 50;
     return Math.round(Math.min(1, Math.max(0, (focus * overflow - 0.5) / (overflow - 1))) * 1000) / 10;

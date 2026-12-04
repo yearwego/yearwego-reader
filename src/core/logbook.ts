@@ -1,5 +1,5 @@
 import { readCounts, type Count } from './counts';
-import { readCoverPhotos, type CoverPhoto, type CoverPhotos } from './cover-photos';
+import { readPhotos, type Photo, type Photos } from './photos';
 import { aad, open, sealedParts, splitPacked, unpadText } from './crypto';
 import { asBytes, asNumber, asString, type BackupDatabase, type Row } from './database';
 import type { KeyRing } from './keys';
@@ -48,7 +48,7 @@ export type Aim = {
   /** Its counts, from 2026-11-27 (spec §10.6); empty before counts. */
   counts: Count[];
   /** Its own photo, else its journey's, from 2026-12-03 (spec §8.3); null for a scene. */
-  coverPhoto: CoverPhoto | null;
+  photo: Photo | null;
   entry: Entry;
 };
 
@@ -109,14 +109,14 @@ export class LogbookBuilder {
   private readonly keys: KeyRing;
   private readonly entries: Map<string, Uint8Array>;
   private readonly withTranscripts: boolean;
-  readonly coverPhotos: CoverPhotos;
+  readonly photos: Photos;
 
   constructor(db: BackupDatabase, keys: KeyRing, innerEntries: Map<string, Uint8Array>) {
     this.db = db;
     this.keys = keys;
     this.entries = innerEntries;
     this.withTranscripts = db.hasTable('transcripts');
-    this.coverPhotos = readCoverPhotos(db, keys, innerEntries);
+    this.photos = readPhotos(db, keys, innerEntries);
   }
 
   private transcriptJoin(): string {
@@ -269,9 +269,9 @@ export class LogbookBuilder {
       closedAt: asNumber(row.closed_at),
       journeyName: this.journeyNameFrom(row),
       counts: counts.get(asString(row.milestone_id) ?? '') ?? [],
-      coverPhoto:
-        this.coverPhotos.milestones.get(asString(row.milestone_id) ?? '') ??
-        this.coverPhotos.journeys.get(asString(row.owner_journey_id) ?? '') ??
+      photo:
+        this.photos.milestones.get(asString(row.milestone_id) ?? '') ??
+        this.photos.journeys.get(asString(row.owner_journey_id) ?? '') ??
         null,
       focusedAt: asNumber(row.focused_at),
       setAside: asNumber(row.set_aside_at) !== null,
@@ -318,7 +318,7 @@ export class LogbookBuilder {
         closedAt: newer ? newer.createdAt : null,
         journeyName: null,
         counts: [],
-        coverPhoto: null,
+        photo: null,
         entry,
       });
     }

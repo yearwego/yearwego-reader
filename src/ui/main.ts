@@ -590,7 +590,7 @@ const COVER_ASPECT = 16 / 9;
 
 /** A milestone's own photo, or its journey's, filling a banner placed as the app placed it. */
 function coverPhotoFor(aim: Aim): HTMLElement | null {
-  const photo = aim.coverPhoto;
+  const photo = aim.photo;
   if (!photo) return null;
   const whose = photo.of === 'journey' ? 'The journey’s cover photo' : 'Cover photo';
   if (!photo.jpeg) return h('p', { class: 'missing' }, `${whose} couldn’t be opened.`);
@@ -770,7 +770,7 @@ function renderLogbook(backup: OpenedBackup) {
     h(
       'p',
       { class: 'lede' },
-      backup.aims.some((aim) => aim.coverPhoto?.jpeg)
+      backup.aims.some((aim) => aim.photo?.jpeg)
         ? 'Download everything saves one zip file with every recording as an .aac audio file, each cover photo as a .jpg image, every day in words (logbook.md), and the same in JSON (logbook.json).'
         : 'Download everything saves one zip file with every recording as an .aac audio file, every day in words (logbook.md), and the same in JSON (logbook.json).',
     ),

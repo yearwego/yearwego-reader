@@ -119,14 +119,14 @@ describe('known-answer vectors from the app (spec/vectors.json)', () => {
   });
 
   it('opens a cover photo file to its JPEG', () => {
-    const photo = v.cover_photo;
-    expect(aad.coverPhoto(photo.cover_photo_id, photo.crypto_key_id)).toBe(photo.aad);
+    const photo = v.photo;
+    expect(aad.photo(photo.photo_id, photo.crypto_key_id)).toBe(photo.aad);
     const split = splitPacked(bytes(photo.file_hex));
     if (!split.ok) throw new Error(split.reason);
     expect(hex(split.parts.nonce)).toBe(photo.nonce_hex);
     const jpeg = open(bytes(photo.dek_hex), split.parts.nonce, split.parts.ciphertext, photo.aad);
     expect(jpeg && hex(jpeg)).toBe(photo.jpeg_hex);
-    expect(open(bytes(photo.dek_hex), split.parts.nonce, split.parts.ciphertext, aad.coverPhoto('another', photo.crypto_key_id))).toBeNull();
+    expect(open(bytes(photo.dek_hex), split.parts.nonce, split.parts.ciphertext, aad.photo('another', photo.crypto_key_id))).toBeNull();
   });
 
   it('prefers a separate nonce column over splitting the value', () => {
