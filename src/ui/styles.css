@@ -765,6 +765,14 @@ button:disabled {
   height: 13px;
 }
 
+.cover-photo {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 8px;
+}
+
 .aim-card .words {
   font-size: 22px;
   line-height: 1.4;

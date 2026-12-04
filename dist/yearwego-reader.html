@@ -573,7 +573,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 var require___vite_browser_external = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	module.exports = {};
 }));
-// node_modules/libsodium-sumo/dist/modules-sumo-esm/libsodium-sumo.mjs
+// ../../../node_modules/libsodium-sumo/dist/modules-sumo-esm/libsodium-sumo.mjs
 async function A$1(A = {}) {
 	var I, g = A, C = !!globalThis.window, B = !!globalThis.WorkerGlobalScope, Q = (globalThis.process?.versions?.node && globalThis.process, import.meta.url);
 	if (C || B) {
@@ -765,7 +765,7 @@ async function A$1(A = {}) {
 		i = A, D = I;
 	});
 }
-// node_modules/libsodium-wrappers-sumo/dist/modules-sumo-esm/libsodium-wrappers.mjs
+// ../../../node_modules/libsodium-wrappers-sumo/dist/modules-sumo-esm/libsodium-wrappers.mjs
 var r;
 var t = {};
 if (void 0 === globalThis.crypto || "function" != typeof globalThis.crypto.getRandomValues) throw new Error("globalThis.crypto.getRandomValues is not available. The ESM build of libsodium requires a secure random source (available in all browsers and Node.js 19+).");
@@ -5048,6 +5048,7 @@ var aad = {
 	dataKey: (cryptoKeyId) => `v1|crypto_key.data_encryption_key|${cryptoKeyId}`,
 	transcript: (transcriptId) => `v1|transcript.text|${transcriptId}`,
 	journeyName: (journeyId) => `v1|journey.name|${journeyId}`,
+	photo: (photoId, cryptoKeyId) => `v1|photo.image|${photoId}|${cryptoKeyId}`,
 	audioChunk: (parts) => [
 		"v1",
 		"recording.audio.chunk",
@@ -5172,7 +5173,7 @@ function verifyManifest(entries) {
 		integrity: report()
 	};
 }
-// node_modules/fflate/esm/browser.js
+// ../../../node_modules/fflate/esm/browser.js
 var u8 = Uint8Array;
 var u16 = Uint16Array;
 var i32 = Int32Array;
@@ -6646,6 +6647,31 @@ function planFileNames(aims, days) {
 	}
 	return plan;
 }
+/** `covers/<yyyy-mm-dd>-<journey|milestone>.jpg`, by the day the photo was chosen, numbered when
+*  one repeats. Each photo once, though a journey's shows on each of its milestones. */
+function planPhotos(aims) {
+	const plan = /* @__PURE__ */ new Map();
+	const used = /* @__PURE__ */ new Set();
+	const photos = aims.map((aim) => aim.photo).filter((photo) => !!photo?.jpeg).sort((a, b) => a.createdAt - b.createdAt);
+	for (const photo of photos) {
+		if (plan.has(photo.id)) continue;
+		const base = `covers/${localDate(photo.createdAt)}-${photo.of}`;
+		let name = base;
+		for (let count = 2; used.has(name); count += 1) name = `${base}-${count}`;
+		used.add(name);
+		plan.set(photo.id, {
+			path: `${name}.jpg`,
+			jpeg: photo.jpeg
+		});
+	}
+	return plan;
+}
+function photoMarkdown(aim, written) {
+	if (!aim.photo) return null;
+	const file = written.get(aim.photo.id);
+	const whose = aim.photo.of === "journey" ? "The journey’s cover photo" : "Cover photo";
+	return file ? `${whose}: [${file}](${file})` : `_${whose} couldn’t be opened._`;
+}
 function quoteLines(text) {
 	return text.split(/\r?\n/).map((line) => `> ${line}`).join("\n");
 }
@@ -6677,6 +6703,14 @@ function buildExport(source) {
 			compress: false
 		});
 		written.set(entry.recordingId, path);
+	}
+	for (const [id, photo] of planPhotos(source.aims)) {
+		files.push({
+			path: photo.path,
+			data: photo.jpeg,
+			compress: false
+		});
+		written.set(id, photo.path);
 	}
 	const markdown = buildMarkdown(source, written);
 	const json = buildJson(source, written);
@@ -6710,6 +6744,8 @@ function buildMarkdown(source, written) {
 		if (aim.closedAt) status.push(`replaced ${longDate(aim.closedAt)}`);
 		const heading = [aimLabel(aim, index), aim.journeyName].filter(Boolean).join(" · ");
 		out.push(`### ${heading}`, "", `${status.join("; ")}.`, "");
+		const photoLine = photoMarkdown(aim, written);
+		if (photoLine) out.push(photoLine, "");
 		out.push(entryMarkdown(aim.entry, written.get(aim.entry.recordingId) ?? null), "");
 		if (aim.counts.length > 0) {
 			out.push("Counts:", "");
@@ -6764,6 +6800,10 @@ function buildJson(source, written) {
 		whereYoureHeaded: source.aims.map((aim, index) => ({
 			current: index === 0 && aim.closedAt === null,
 			journey: aim.journeyName,
+			photo: aim.photo ? {
+				of: aim.photo.of,
+				file: written.get(aim.photo.id) ?? null
+			} : null,
 			counts: aim.counts.map((count) => ({
 				name: count.name,
 				kind: count.kind === "add" ? "add-it" : "check-it",
@@ -6902,6 +6942,66 @@ var KeyRing = class {
 		wipe(this.rootKey);
 	}
 };
+// src/core/photos.ts
+var unit = (value) => value === null ? .5 : Math.min(1, Math.max(0, value));
+/** Archives from 2026-12-03 (spec §8.3): each photo is one `YWG1` file under its own key. */
+function readPhotos(db, keys, innerEntries) {
+	const photos = {
+		journeys: /* @__PURE__ */ new Map(),
+		milestones: /* @__PURE__ */ new Map()
+	};
+	if (!db.hasTable("photos")) return photos;
+	for (const row of db.all(`SELECT id, created_at, journey_id, milestone_id, crypto_key_id, src, width, height,
+            focus_x, focus_y
+     FROM photos`)) {
+		const id = asString(row.id);
+		const keyId = asString(row.crypto_key_id);
+		const src = asString(row.src);
+		const journeyId = asString(row.journey_id);
+		const milestoneId = asString(row.milestone_id);
+		if (!id || !keyId || !src) continue;
+		const photo = {
+			id,
+			of: milestoneId ? "milestone" : "journey",
+			createdAt: asNumber(row.created_at) ?? 0,
+			width: asNumber(row.width),
+			height: asNumber(row.height),
+			focusX: unit(asNumber(row.focus_x)),
+			focusY: unit(asNumber(row.focus_y)),
+			jpeg: openPhoto(keys, innerEntries.get(`photos/${src.split("/").pop()}`), id, keyId)
+		};
+		if (milestoneId) photos.milestones.set(milestoneId, photo);
+		else if (journeyId) photos.journeys.set(journeyId, photo);
+	}
+	return photos;
+}
+function openPhoto(keys, sealed, photoId, cryptoKeyId) {
+	if (!sealed) return null;
+	const split = splitPacked(sealed);
+	const key = keys.dataKey(cryptoKeyId);
+	if (!split.ok || !key) return null;
+	return open(key, split.parts.nonce, split.parts.ciphertext, aad.photo(photoId, cryptoKeyId));
+}
+/** The CSS `object-position` that puts the focus point as near the cover's middle as the photo's
+*  edges allow, as the app does, for a photo filling a box of `boxAspect` (width / height). */
+function coverPhotoPosition(photo, boxAspect) {
+	const percent = (focus, overflow) => {
+		if (overflow <= 1) return 50;
+		return Math.round(Math.min(1, Math.max(0, (focus * overflow - .5) / (overflow - 1))) * 1e3) / 10;
+	};
+	if (!photo.width || !photo.height) return {
+		x: photo.focusX * 100,
+		y: photo.focusY * 100
+	};
+	const photoAspect = photo.width / photo.height;
+	return photoAspect > boxAspect ? {
+		x: percent(photo.focusX, photoAspect / boxAspect),
+		y: 50
+	} : {
+		x: 50,
+		y: percent(photo.focusY, boxAspect / photoAspect)
+	};
+}
 // src/core/prompts.ts
 var QUESTION_BY_KEY = {
 	"aim.want": "I want…",
@@ -6999,11 +7099,13 @@ var LogbookBuilder = class {
 	keys;
 	entries;
 	withTranscripts;
+	photos;
 	constructor(db, keys, innerEntries) {
 		this.db = db;
 		this.keys = keys;
 		this.entries = innerEntries;
 		this.withTranscripts = db.hasTable("transcripts");
+		this.photos = readPhotos(db, keys, innerEntries);
 	}
 	transcriptJoin() {
 		return this.withTranscripts ? "LEFT JOIN transcripts t ON t.recording_id = r.id" : "";
@@ -7105,7 +7207,9 @@ var LogbookBuilder = class {
          LEFT JOIN journeys j ON j.id = jm.journey_id` : "";
 		const rows = this.db.all(`SELECT m.id AS milestone_id, m.created_at AS milestone_created_at, m.reached_at AS reached_at,
               m.closed_at AS closed_at, ${this.db.column("milestones", "m", "focused_at", "focused_at")},
-              ${journeyColumns ?? "NULL AS set_aside_at"}, ${entrySelect(this.db, this.withTranscripts)}
+              ${journeyColumns ?? "NULL AS set_aside_at"},
+              ${hasJourneys ? "jm.journey_id AS owner_journey_id" : "NULL AS owner_journey_id"},
+              ${entrySelect(this.db, this.withTranscripts)}
        FROM milestones m
        JOIN recordings r ON r.id = m.recording_id
        JOIN sessions s ON s.id = r.session_id
@@ -7124,6 +7228,7 @@ var LogbookBuilder = class {
 			closedAt: asNumber(row.closed_at),
 			journeyName: this.journeyNameFrom(row),
 			counts: counts.get(asString(row.milestone_id) ?? "") ?? [],
+			photo: this.photos.milestones.get(asString(row.milestone_id) ?? "") ?? this.photos.journeys.get(asString(row.owner_journey_id) ?? "") ?? null,
 			focusedAt: asNumber(row.focused_at),
 			setAside: asNumber(row.set_aside_at) !== null,
 			entry: this.entryFrom(row, "aim")
@@ -7159,6 +7264,7 @@ var LogbookBuilder = class {
 				closedAt: newer ? newer.createdAt : null,
 				journeyName: null,
 				counts: [],
+				photo: null,
 				entry
 			});
 		}
@@ -7236,6 +7342,7 @@ async function unlockBackup(archive, { loadSql, passphrase = archive.passphrase,
 		}),
 		close: () => {
 			keys.wipe();
+			for (const photo of [...builder.photos.journeys.values(), ...builder.photos.milestones.values()]) photo.jpeg?.fill(0);
 			db.close();
 		}
 	};
@@ -10341,6 +10448,23 @@ function wordsFor(entry, className = "words") {
 	if (entry.textProblem === "unreadable") return h("p", { class: "missing" }, "These words couldn’t be read.");
 	return h("p", { class: "missing" }, "Not transcribed. Play the recording to hear it.");
 }
+var COVER_ASPECT = 16 / 9;
+/** A milestone's own photo, or its journey's, filling a banner placed as the app placed it. */
+function coverPhotoFor(aim) {
+	const photo = aim.photo;
+	if (!photo) return null;
+	const whose = photo.of === "journey" ? "The journey’s cover photo" : "Cover photo";
+	if (!photo.jpeg) return h("p", { class: "missing" }, `${whose} couldn’t be opened.`);
+	const url = URL.createObjectURL(new Blob([photo.jpeg], { type: "image/jpeg" }));
+	blobUrls.push(url);
+	const { x, y } = coverPhotoPosition(photo, COVER_ASPECT);
+	return h("img", {
+		class: "cover-photo",
+		src: url,
+		alt: whose,
+		style: `object-position: ${x}% ${y}%`
+	});
+}
 /** A milestone's counts, one line each. */
 function countsFor(aim) {
 	if (aim.counts.length === 0) return null;
@@ -10361,10 +10485,10 @@ function currentAimCard(backup, aim) {
 	return h("article", {
 		class: "aim-card",
 		"aria-labelledby": "aim-label"
-	}, label, aim.journeyName ? h("p", { class: "caption" }, aim.journeyName) : null, wordsFor(aim.entry), playerFor(backup, aim.entry, `where you’re headed, set ${longDate(aim.createdAt)}`), countsFor(aim));
+	}, label, coverPhotoFor(aim), aim.journeyName ? h("p", { class: "caption" }, aim.journeyName) : null, wordsFor(aim.entry), playerFor(backup, aim.entry, `where you’re headed, set ${longDate(aim.createdAt)}`), countsFor(aim));
 }
 function earlierAimCard(backup, aim) {
-	return h("article", { class: "entry-card" }, h("p", { class: "caption" }, aim.journeyName ? `${aim.journeyName} · ${shortDate(aim.createdAt)}` : `Where you were headed · ${shortDate(aim.createdAt)}`), wordsFor(aim.entry), playerFor(backup, aim.entry, `where you were headed, set ${longDate(aim.createdAt)}`), countsFor(aim), aim.reachedAt ? h("p", { class: "reached" }, `Reached ${shortDate(aim.reachedAt)}`) : null);
+	return h("article", { class: "entry-card" }, coverPhotoFor(aim), h("p", { class: "caption" }, aim.journeyName ? `${aim.journeyName} · ${shortDate(aim.createdAt)}` : `Where you were headed · ${shortDate(aim.createdAt)}`), wordsFor(aim.entry), playerFor(backup, aim.entry, `where you were headed, set ${longDate(aim.createdAt)}`), countsFor(aim), aim.reachedAt ? h("p", { class: "reached" }, `Reached ${shortDate(aim.reachedAt)}`) : null);
 }
 function followUpCaption(entry) {
 	if (entry.recordingType === "celebration") return "What you’re proud of";
@@ -10460,7 +10584,7 @@ function renderLogbook(backup) {
 		class: "display",
 		tabindex: "-1"
 	}, "Your Logbook");
-	const head = h("section", { class: "logbook-head" }, Number.isNaN(made) ? null : h("p", { class: "eyebrow" }, `Backup made ${longDate(made)}`), heading, h("p", { class: "lede" }, "Download everything saves one zip file with every recording as an .aac audio file, every day in words (logbook.md), and the same in JSON (logbook.json)."), status, problemsNotice(backup));
+	const head = h("section", { class: "logbook-head" }, Number.isNaN(made) ? null : h("p", { class: "eyebrow" }, `Backup made ${longDate(made)}`), heading, h("p", { class: "lede" }, backup.aims.some((aim) => aim.photo?.jpeg) ? "Download everything saves one zip file with every recording as an .aac audio file, each cover photo as a .jpg image, every day in words (logbook.md), and the same in JSON (logbook.json)." : "Download everything saves one zip file with every recording as an .aac audio file, every day in words (logbook.md), and the same in JSON (logbook.json)."), status, problemsNotice(backup));
 	const aims = h("aside", { class: "aims" }, currentAimCard(backup, current), earlier.length > 0 ? h("h2", { class: "earlier-label" }, "Earlier") : null, ...earlier.map((aim) => earlierAimCard(backup, aim)));
 	const days = h("section", { "aria-labelledby": "days-title" }, h("h2", {
 		class: "section-title",
@@ -11236,6 +11360,14 @@ button:disabled {
 .aim-label .icon {
   width: 13px;
   height: 13px;
+}
+
+.cover-photo {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 8px;
 }
 
 .aim-card .words {

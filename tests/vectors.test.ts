@@ -34,7 +34,7 @@ describe('known-answer vectors from the app (spec/vectors.json)', () => {
 
   it('opens the sealed inner zip', () => {
     const sealed = bytes(v.archive.sealed_hex);
-    expect(aad.archive(1, v.archive.salt_base64)).toBe(v.archive.aad);
+    expect(aad.archive(v.backup_format_version, v.archive.salt_base64)).toBe(v.archive.aad);
     const plaintext = open(
       bytes(v.archive.key_hex),
       sealed.subarray(5, 29),
@@ -116,6 +116,17 @@ describe('known-answer vectors from the app (spec/vectors.json)', () => {
     expect(hex(padded)).toBe(journey.name.padded_hex);
     expect(unpadText(padded)).toBe(journey.name.text);
     expect(unpadText(padded.subarray(0, padded.length - 1))).toBeNull();
+  });
+
+  it('opens a cover photo file to its JPEG', () => {
+    const photo = v.photo;
+    expect(aad.photo(photo.photo_id, photo.crypto_key_id)).toBe(photo.aad);
+    const split = splitPacked(bytes(photo.file_hex));
+    if (!split.ok) throw new Error(split.reason);
+    expect(hex(split.parts.nonce)).toBe(photo.nonce_hex);
+    const jpeg = open(bytes(photo.dek_hex), split.parts.nonce, split.parts.ciphertext, photo.aad);
+    expect(jpeg && hex(jpeg)).toBe(photo.jpeg_hex);
+    expect(open(bytes(photo.dek_hex), split.parts.nonce, split.parts.ciphertext, aad.photo('another', photo.crypto_key_id))).toBeNull();
   });
 
   it('prefers a separate nonce column over splitting the value', () => {

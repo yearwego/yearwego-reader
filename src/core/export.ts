@@ -80,6 +80,33 @@ function planFileNames(aims: Aim[], days: Day[]): FilePlan {
   return plan;
 }
 
+/** `covers/<yyyy-mm-dd>-<journey|milestone>.jpg`, by the day the photo was chosen, numbered when
+ *  one repeats. Each photo once, though a journey's shows on each of its milestones. */
+function planPhotos(aims: Aim[]): Map<string, { path: string; jpeg: Uint8Array }> {
+  const plan = new Map<string, { path: string; jpeg: Uint8Array }>();
+  const used = new Set<string>();
+  const photos = aims
+    .map((aim) => aim.photo)
+    .filter((photo): photo is NonNullable<typeof photo> => !!photo?.jpeg)
+    .sort((a, b) => a.createdAt - b.createdAt);
+  for (const photo of photos) {
+    if (plan.has(photo.id)) continue;
+    const base = `covers/${localDate(photo.createdAt)}-${photo.of}`;
+    let name = base;
+    for (let count = 2; used.has(name); count += 1) name = `${base}-${count}`;
+    used.add(name);
+    plan.set(photo.id, { path: `${name}.jpg`, jpeg: photo.jpeg! });
+  }
+  return plan;
+}
+
+function photoMarkdown(aim: Aim, written: Map<string, string>): string | null {
+  if (!aim.photo) return null;
+  const file = written.get(aim.photo.id);
+  const whose = aim.photo.of === "journey" ? "The journey’s cover photo" : "Cover photo";
+  return file ? `${whose}: [${file}](${file})` : `_${whose} couldn’t be opened._`;
+}
+
 function quoteLines(text: string): string {
   return text
     .split(/\r?\n/)
@@ -127,6 +154,11 @@ export function buildExport(source: ExportSource): Uint8Array {
     written.set(entry.recordingId, path);
   }
 
+  for (const [id, photo] of planPhotos(source.aims)) {
+    files.push({ path: photo.path, data: photo.jpeg, compress: false });
+    written.set(id, photo.path);
+  }
+
   const markdown = buildMarkdown(source, written);
   const json = buildJson(source, written);
   files.unshift(
@@ -172,6 +204,8 @@ export function buildMarkdown(
       .filter(Boolean)
       .join(" · ");
     out.push(`### ${heading}`, "", `${status.join("; ")}.`, "");
+    const photoLine = photoMarkdown(aim, written);
+    if (photoLine) out.push(photoLine, "");
     out.push(
       entryMarkdown(aim.entry, written.get(aim.entry.recordingId) ?? null),
       "",
@@ -252,6 +286,9 @@ export function buildJson(
       whereYoureHeaded: source.aims.map((aim, index) => ({
         current: index === 0 && aim.closedAt === null,
         journey: aim.journeyName,
+        photo: aim.photo
+          ? { of: aim.photo.of, file: written.get(aim.photo.id) ?? null }
+          : null,
         counts: aim.counts.map((count) => ({
           name: count.name,
           kind: count.kind === "add" ? "add-it" : "check-it",
