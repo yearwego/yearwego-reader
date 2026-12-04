@@ -1,6 +1,6 @@
 import { unzipSync, zipSync } from 'fflate';
 import sodium from 'libsodium-wrappers-sumo';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   countLine,
   coverPhotoPosition,
@@ -21,9 +21,11 @@ import {
   fixture,
   fixtureBytes,
   GOLDEN,
+  GOLDEN_ANDROID,
   GOLDEN_COUNTS,
   GOLDEN_PHOTOS,
   innerFiles,
+  innerZipOf,
   loadSql,
   resealWith,
   sealStream,
@@ -343,6 +345,60 @@ describe('a backup with no photos', () => {
     const opened = await openBackup([fixture(GOLDEN)], PASSPHRASE, { loadSql });
     expect(opened.aims.every((aim) => aim.photo === null)).toBe(true);
     opened.close();
+  });
+});
+
+describe('a golden archive zipped as the Android app zips it (spec §5, §6)', () => {
+  let archive: UnsealedArchive;
+  let backup: OpenedBackup;
+  let zippedOnIphone: OpenedBackup;
+
+  beforeAll(async () => {
+    await ready();
+    archive = await unsealArchive([fixture(GOLDEN_ANDROID)], PASSPHRASE);
+    backup = await unlockBackup(archive, { loadSql });
+    zippedOnIphone = await openBackup([fixture(GOLDEN_PHOTOS)], PASSPHRASE, { loadSql });
+  });
+
+  afterAll(() => {
+    backup.close();
+    zippedOnIphone.close();
+  });
+
+  it('holds an entry for each folder, after its files, and its names out of name order', () => {
+    const outer = Object.keys(unzipSync(fixtureBytes(GOLDEN_ANDROID)));
+    expect(outer.map((name) => name.replace(/^[\d_-]+/, ''))).toEqual([
+      '.yearwego.header.json',
+      '.yearwego.data.encrypted',
+    ]);
+    const inner = Object.keys(unzipSync(innerZipOf(GOLDEN_ANDROID, archive)));
+    for (const folder of ['recordings/', 'photos/']) {
+      const files = inner.filter((name) => name.startsWith(folder) && name !== folder);
+      expect(files.length).toBeGreaterThan(0);
+      expect(inner.indexOf(folder)).toBeGreaterThan(Math.max(...files.map((name) => inner.indexOf(name))));
+    }
+    expect(inner).not.toEqual([...inner].sort());
+  });
+
+  it('passes every integrity check, and reads no folder as a file', () => {
+    expect(backup.integrity.problems).toEqual([]);
+    expect(backup.integrity.ok).toBe(true);
+    expect([...archive.entries.keys()].filter((path) => path.endsWith('/'))).toEqual([]);
+    expect(archive.manifest?.device?.platform).toBe('android');
+  });
+
+  it('reads the same history, photos, and recordings as the archive zipped on an iPhone', async () => {
+    expect(backup.aims.map((aim) => aim.entry.text)).toEqual(zippedOnIphone.aims.map((aim) => aim.entry.text));
+    expect(backup.aims.map((aim) => aim.photo?.of)).toEqual(zippedOnIphone.aims.map((aim) => aim.photo?.of));
+    expect(backup.days.map((day) => day.outcome)).toEqual(zippedOnIphone.days.map((day) => day.outcome));
+    // A cover is named for the day the generator saved it.
+    const names = async (opened: OpenedBackup) =>
+      Object.keys(await exported(opened))
+        .map((name) => name.replace(/^covers\/[\d-]+-/, 'covers/'))
+        .sort();
+    const files = await names(backup);
+    expect(files).toEqual(await names(zippedOnIphone));
+    expect(files.filter((name) => name.startsWith('recordings/'))).not.toHaveLength(0);
   });
 });
 
