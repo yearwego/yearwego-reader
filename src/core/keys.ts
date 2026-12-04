@@ -5,7 +5,7 @@ import {
   isSupportedKdf,
   normalizePassphrase,
   open,
-  sealedParts,
+  splitPacked,
   toHex,
   wipe,
   type PackedParts,
@@ -14,7 +14,6 @@ import { asBytes, asString, type BackupDatabase } from './database';
 import { isOutOfMemory, ReaderError } from './errors';
 
 type KeyBackupRow = {
-  id: string;
   cryptoKeyId: string;
   sealedRootKey: PackedParts;
   kdfSalt: Uint8Array;
@@ -22,82 +21,66 @@ type KeyBackupRow = {
 };
 
 function activeRootKeyId(db: BackupDatabase): string | null {
-  if (!db.hasTable('crypto_keys')) return null;
-  const hasVersion = db.columns('crypto_keys').has('version');
   const [row] = db.all(
     `SELECT id FROM crypto_keys WHERE type = 'key_encryption_key'
-     ORDER BY ${hasVersion ? 'version DESC,' : ''} created_at DESC LIMIT 1`,
+     ORDER BY version DESC, created_at DESC LIMIT 1`,
   );
   return asString(row?.id);
 }
 
-/** The manifest’s row first, then the active root key’s, then any other. */
-function keyBackupRows(db: BackupDatabase, manifestRowId: string | null): KeyBackupRow[] {
-  if (!db.hasTable('crypto_key_backups')) return [];
-  const rows = db
-    .all(
-      `SELECT b.id, b.crypto_key_id, b.encrypted_key, ${db.column('crypto_key_backups', 'b', 'nonce', 'nonce')},
-              b.kdf_salt, b.kdf_params_json
-       FROM crypto_key_backups b`,
-    )
-    .flatMap((row): KeyBackupRow[] => {
-      const id = asString(row.id);
-      const cryptoKeyId = asString(row.crypto_key_id);
-      const sealedRootKey = sealedParts(asBytes(row.encrypted_key), asBytes(row.nonce));
-      const kdfSalt = asBytes(row.kdf_salt);
-      const kdfParamsJson = asString(row.kdf_params_json);
-      if (!id || !cryptoKeyId || !sealedRootKey || !kdfSalt || !kdfParamsJson) return [];
-      return [{ id, cryptoKeyId, sealedRootKey, kdfSalt, kdfParamsJson }];
-    });
+/** The manifest’s row, else the active root key’s: the same row in every backup the app makes
+ *  (spec §7.1). */
+function keyBackupRow(db: BackupDatabase, manifestRowId: string | null): KeyBackupRow | null {
+  const rows = db.all('SELECT id, crypto_key_id, encrypted_key, kdf_salt, kdf_params_json FROM crypto_key_backups');
   const activeId = activeRootKeyId(db);
-  const rank = (row: KeyBackupRow) => {
-    if (row.id === manifestRowId) return 0;
-    if (row.cryptoKeyId === activeId) return 1;
-    return 2;
-  };
-  return rows.sort((a, b) => rank(a) - rank(b));
+  const row =
+    rows.find((candidate) => manifestRowId !== null && asString(candidate.id) === manifestRowId) ??
+    rows.find((candidate) => activeId !== null && asString(candidate.crypto_key_id) === activeId);
+  if (!row) return null;
+  const cryptoKeyId = asString(row.crypto_key_id);
+  const encryptedKey = asBytes(row.encrypted_key);
+  const split = encryptedKey ? splitPacked(encryptedKey) : null;
+  const kdfSalt = asBytes(row.kdf_salt);
+  const kdfParamsJson = asString(row.kdf_params_json);
+  if (!cryptoKeyId || !split?.ok || !kdfSalt || !kdfParamsJson) return null;
+  return { cryptoKeyId, sealedRootKey: split.parts, kdfSalt, kdfParamsJson };
 }
 
-export function hasKeyBackup(db: BackupDatabase): boolean {
-  return keyBackupRows(db, null).length > 0;
+function kdfParamsOf(row: KeyBackupRow) {
+  let params: unknown;
+  try {
+    params = JSON.parse(row.kdfParamsJson);
+  } catch {
+    return null;
+  }
+  return isSupportedKdf(params) ? params : null;
 }
 
-/** The second Argon2id run: the passphrase against the key row’s own salt. */
+/** The second Argon2id run: the passphrase against the key row’s own salt. The row opens with the
+ *  passphrase that opened the archive (spec §7.1), so a row that won’t is damage. */
 export function unlockRootKey(
   db: BackupDatabase,
   passphrase: string,
   manifestRowId: string | null,
 ): Uint8Array {
-  const rows = keyBackupRows(db, manifestRowId);
-  if (rows.length === 0) throw new ReaderError('no-key');
+  const row = keyBackupRow(db, manifestRowId);
+  if (!row) throw new ReaderError('damaged', 'The backup has no readable key row.');
+  const params = kdfParamsOf(row);
+  if (!params) throw new ReaderError('damaged', 'The key row’s key-stretching settings aren’t the expected ones.');
 
-  const normalized = normalizePassphrase(passphrase);
-  for (const row of rows) {
-    let params: unknown;
-    try {
-      params = JSON.parse(row.kdfParamsJson);
-    } catch {
-      continue;
-    }
-    if (!isSupportedKdf(params)) continue;
-    let backupKey: Uint8Array | null = null;
-    try {
-      backupKey = deriveKey(normalized, row.kdfSalt, params);
-      const rootKey = open(
-        backupKey,
-        row.sealedRootKey.nonce,
-        row.sealedRootKey.ciphertext,
-        aad.keyBackup(row.cryptoKeyId),
-      );
-      if (rootKey) return rootKey;
-    } catch (error) {
-      if (isOutOfMemory(error)) throw new ReaderError('out-of-memory');
-      throw error;
-    } finally {
-      wipe(backupKey);
-    }
+  let backupKey: Uint8Array | null = null;
+  let rootKey: Uint8Array | null;
+  try {
+    backupKey = deriveKey(normalizePassphrase(passphrase), row.kdfSalt, params);
+    rootKey = open(backupKey, row.sealedRootKey.nonce, row.sealedRootKey.ciphertext, aad.keyBackup(row.cryptoKeyId));
+  } catch (error) {
+    if (isOutOfMemory(error)) throw new ReaderError('out-of-memory');
+    throw error;
+  } finally {
+    wipe(backupKey);
   }
-  throw new ReaderError('earlier-passphrase-needed');
+  if (!rootKey) throw new ReaderError('damaged', 'The key row doesn’t open with the passphrase that opened the backup.');
+  return rootKey;
 }
 
 export class KeyRing {
@@ -107,16 +90,15 @@ export class KeyRing {
 
   constructor(db: BackupDatabase, rootKey: Uint8Array) {
     this.rootKey = rootKey;
-    if (!db.hasTable('crypto_keys')) return;
     for (const row of db.all(
-      `SELECT k.id, k.encrypted_key, ${db.column('crypto_keys', 'k', 'nonce', 'nonce')}, k.checksum
-       FROM crypto_keys k WHERE k.type = 'data_encryption_key'`,
+      `SELECT id, encrypted_key, checksum FROM crypto_keys WHERE type = 'data_encryption_key'`,
     )) {
       const id = asString(row.id);
-      const sealedKey = sealedParts(asBytes(row.encrypted_key), asBytes(row.nonce));
+      const encryptedKey = asBytes(row.encrypted_key);
+      const split = encryptedKey ? splitPacked(encryptedKey) : null;
       const sum = asBytes(row.checksum);
-      if (id && sealedKey) {
-        this.rows.set(id, { sealedKey, checksum: sum ? toHex(sum) : null });
+      if (id && split?.ok) {
+        this.rows.set(id, { sealedKey: split.parts, checksum: sum ? toHex(sum) : null });
       }
     }
   }

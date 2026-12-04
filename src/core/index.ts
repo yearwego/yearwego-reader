@@ -52,15 +52,10 @@ async function readPhotoFiles(entries: ZipEntries): Promise<Map<string, Uint8Arr
   return files;
 }
 
-/** Second step: open the database and unlock the words. `passphrase` defaults to the one that
- *  opened the archive; pass an earlier one when this throws `earlier-passphrase-needed`. */
+/** Second step: open the database and unlock the words with the passphrase that opened the archive. */
 export async function unlockBackup(
   archive: UnsealedArchive,
-  {
-    loadSql,
-    passphrase = archive.passphrase,
-    onProgress = () => {},
-  }: { loadSql: SqlLoader; passphrase?: string; onProgress?: ProgressCallback },
+  { loadSql, onProgress = () => {} }: { loadSql: SqlLoader; onProgress?: ProgressCallback },
 ): Promise<OpenedBackup> {
   await onProgress('opening-database');
   const databasePath =
@@ -76,7 +71,7 @@ export async function unlockBackup(
   await onProgress('unlocking-words');
   let rootKey: Uint8Array;
   try {
-    rootKey = unlockRootKey(db, passphrase, archive.manifest?.encryption?.crypto_key_backup_id ?? null);
+    rootKey = unlockRootKey(db, archive.passphrase, archive.manifest?.encryption?.crypto_key_backup_id ?? null);
   } catch (error) {
     db.close();
     throw error;

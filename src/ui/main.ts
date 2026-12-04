@@ -15,7 +15,6 @@ import {
   type Entry,
   type OpenedBackup,
   type ProgressStep,
-  type UnsealedArchive,
 } from '../core';
 import licenses from 'virtual:licenses';
 import { h, nextPaint } from './dom';
@@ -362,7 +361,8 @@ function renderStart() {
     try {
       const files = readFiles(fileInput.files);
       const archive = await unsealArchive(files, passphrase.input.value, progress.onProgress);
-      await unlockAndShow(archive, undefined, progress, panel);
+      opened = await unlockBackup(archive, { loadSql: loadSqlInBrowser, onProgress: progress.onProgress });
+      renderLogbook(opened);
     } catch (caught) {
       progress.view.remove();
       form.hidden = false;
@@ -428,62 +428,6 @@ function openingView(names: string): Progress {
     await nextPaint();
   };
   return { view, onProgress };
-}
-
-async function unlockAndShow(
-  archive: UnsealedArchive,
-  earlierPassphrase: string | undefined,
-  progress: Progress,
-  panel: HTMLElement,
-) {
-  try {
-    opened = await unlockBackup(archive, {
-      loadSql: loadSqlInBrowser,
-      passphrase: earlierPassphrase,
-      onProgress: progress.onProgress,
-    });
-    renderLogbook(opened);
-  } catch (caught) {
-    if (caught instanceof ReaderError && caught.code === 'earlier-passphrase-needed') {
-      askForEarlierPassphrase(archive, progress, panel, Boolean(earlierPassphrase));
-      return;
-    }
-    throw caught;
-  }
-}
-
-function askForEarlierPassphrase(archive: UnsealedArchive, progress: Progress, panel: HTMLElement, triedOnce: boolean) {
-  const passphrase = passphraseField(
-    'earlier-passphrase',
-    'Your earlier passphrase',
-    new ReaderError('earlier-passphrase-needed').message,
-  );
-  const button = h('button', { type: 'submit', class: 'button' }, 'Unlock');
-  const error = errorLine(triedOnce ? 'That earlier passphrase didn’t unlock your words either. Try another.' : '');
-  const form = h('form', { novalidate: true }, passphrase.field, h('div', { class: 'field' }, button, error));
-  progress.view.hidden = true;
-  panel.append(form);
-
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (!passphrase.input.value) {
-      setError(error, 'Enter your earlier passphrase.');
-      passphrase.input.focus();
-      return;
-    }
-    const value = passphrase.input.value;
-    form.remove();
-    progress.view.hidden = false;
-    try {
-      await unlockAndShow(archive, value, progress, panel);
-    } catch (caught) {
-      progress.view.hidden = true;
-      panel.append(form);
-      setError(error, messageFor(caught));
-      passphrase.input.focus();
-    }
-  });
-  passphrase.input.focus();
 }
 
 /** A play button with the recording's length; it decrypts and opens a player only when pressed. */

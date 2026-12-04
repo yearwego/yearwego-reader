@@ -58,7 +58,7 @@ export const TAG_BYTES = 16;
 export type PackedParts = { nonce: Uint8Array; ciphertext: Uint8Array };
 
 /** Splits a `YWG1` blob (spec §2.1): the 5-byte header, the 24-byte nonce, then ciphertext ‖ tag.
- *  Every sealed column uses it since 2026-11-27, and every photo file. */
+ *  Every sealed column uses it, and every photo file. */
 export function splitPacked(
   blob: Uint8Array,
 ): { ok: true; parts: PackedParts } | { ok: false; reason: 'too-short' | 'not-ours' | 'newer' } {
@@ -72,16 +72,6 @@ export function splitPacked(
       ciphertext: blob.subarray(PACKED_HEADER_BYTES + NONCE_BYTES),
     },
   };
-}
-
-/** A sealed column's nonce and ciphertext, in either layout (spec §10.5): backups up to the app's
- *  1.0.0 (13) keep the nonce in a column of its own, later ones pack it into the value. Null when
- *  the value can't be split. */
-export function sealedParts(value: Uint8Array | null, separateNonce: Uint8Array | null): PackedParts | null {
-  if (!value) return null;
-  if (separateNonce) return { nonce: separateNonce, ciphertext: value };
-  const split = splitPacked(value);
-  return split.ok ? split.parts : null;
 }
 
 export const PADDING_BLOCK_BYTES = 32;

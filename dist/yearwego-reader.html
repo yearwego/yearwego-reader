@@ -4958,8 +4958,6 @@ var MESSAGES = {
 	"not-a-backup": "This doesn’t look like a YearWeGo backup. Choose the file that ends in .yearwego.backup.zip.",
 	"unsupported-version": "This backup was made by a newer version of YearWeGo than this reader understands. Look for a newer copy of the reader.",
 	"wrong-passphrase": "That passphrase didn’t open this backup. Check each word and the dashes between them, then try again. If it’s right, the file may be damaged.",
-	"earlier-passphrase-needed": "Your passphrase opened the backup, but your words are locked with a passphrase you used before it. Enter that earlier passphrase.",
-	"no-key": "This backup opened, but it doesn’t carry the key to your words and recordings. They can only be read on the phone that made it.",
 	damaged: "Part of this backup is damaged and can’t be read.",
 	"out-of-memory": "This computer ran out of memory for this page. Close other tabs and windows, then try again."
 };
@@ -5001,7 +4999,7 @@ var PACKED_MAGIC = [
 ];
 var PACKED_VERSION = 1;
 /** Splits a `YWG1` blob (spec §2.1): the 5-byte header, the 24-byte nonce, then ciphertext ‖ tag.
-*  Every sealed column uses it since 2026-11-27, and every photo file. */
+*  Every sealed column uses it, and every photo file. */
 function splitPacked(blob) {
 	if (blob.length < 45) return {
 		ok: false,
@@ -5022,18 +5020,6 @@ function splitPacked(blob) {
 			ciphertext: blob.subarray(29)
 		}
 	};
-}
-/** A sealed column's nonce and ciphertext, in either layout (spec §10.5): backups up to the app's
-*  1.0.0 (13) keep the nonce in a column of its own, later ones pack it into the value. Null when
-*  the value can't be split. */
-function sealedParts(value, separateNonce) {
-	if (!value) return null;
-	if (separateNonce) return {
-		nonce: separateNonce,
-		ciphertext: value
-	};
-	const split = splitPacked(value);
-	return split.ok ? split.parts : null;
 }
 /** The text of a padded value (spec §8.2): libsodium's `sodium_pad` format, to 32-byte blocks.
 *  Null when the padding is malformed. */
@@ -6953,7 +6939,6 @@ function decryptRecordingFile(args) {
 // src/core/database.ts
 var BackupDatabase = class BackupDatabase {
 	db;
-	columnCache = /* @__PURE__ */ new Map();
 	constructor(db) {
 		this.db = db;
 	}
@@ -6967,21 +6952,6 @@ var BackupDatabase = class BackupDatabase {
 			throw new ReaderError("damaged", `The database did not open: ${String(error)}`);
 		}
 		return new BackupDatabase(db);
-	}
-	hasTable(table) {
-		return this.all("SELECT name FROM sqlite_master WHERE type = ? AND name = ?", ["table", table]).length > 0;
-	}
-	columns(table) {
-		let cached = this.columnCache.get(table);
-		if (!cached) {
-			cached = new Set(this.hasTable(table) ? this.all(`PRAGMA table_info("${table.replace(/"/g, "\"\"")}")`).map((row) => String(row.name)) : []);
-			this.columnCache.set(table, cached);
-		}
-		return cached;
-	}
-	/** `table.column AS alias` when the column exists, `NULL AS alias` when an older archive lacks it. */
-	column(table, alias, column, as) {
-		return this.columns(table).has(column) ? `${alias}.${column} AS ${as}` : `NULL AS ${as}`;
 	}
 	all(sql, params = []) {
 		const statement = this.db.prepare(sql);
@@ -7025,10 +6995,10 @@ function localDay(ms) {
 	return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
 }
 function openText(key, packed, aadText) {
-	if (!key) return null;
-	const parts = sealedParts(packed, null);
-	if (!parts) return null;
-	const padded = open(key, parts.nonce, parts.ciphertext, aadText);
+	if (!key || !packed) return null;
+	const split = splitPacked(packed);
+	if (!split.ok) return null;
+	const padded = open(key, split.parts.nonce, split.parts.ciphertext, aadText);
 	if (!padded) return null;
 	const text = unpadText(padded);
 	wipe(padded);
@@ -7040,10 +7010,9 @@ function openNumber(key, packed, aadText) {
 	const value = Number(text);
 	return Number.isFinite(value) ? value : null;
 }
-/** Every milestone's counts, by milestone id. Empty for an archive from before counts. */
+/** Every milestone's counts, by milestone id. */
 function readCounts(db, keys, milestones, now = Date.now()) {
 	const result = /* @__PURE__ */ new Map();
-	if (!db.hasTable("measures") || !db.hasTable("milestone_measures") || !db.hasTable("measure_entries")) return result;
 	const entriesByMeasure = /* @__PURE__ */ new Map();
 	const keyOf = /* @__PURE__ */ new Map();
 	for (const row of db.all("SELECT id, crypto_key_id FROM measures")) {
@@ -7425,66 +7394,59 @@ function buildJson(source, written) {
 }
 // src/core/keys.ts
 function activeRootKeyId(db) {
-	if (!db.hasTable("crypto_keys")) return null;
-	const hasVersion = db.columns("crypto_keys").has("version");
 	const [row] = db.all(`SELECT id FROM crypto_keys WHERE type = 'key_encryption_key'
-     ORDER BY ${hasVersion ? "version DESC," : ""} created_at DESC LIMIT 1`);
+     ORDER BY version DESC, created_at DESC LIMIT 1`);
 	return asString(row?.id);
 }
-/** The manifest’s row first, then the active root key’s, then any other. */
-function keyBackupRows(db, manifestRowId) {
-	if (!db.hasTable("crypto_key_backups")) return [];
-	const rows = db.all(`SELECT b.id, b.crypto_key_id, b.encrypted_key, ${db.column("crypto_key_backups", "b", "nonce", "nonce")},
-              b.kdf_salt, b.kdf_params_json
-       FROM crypto_key_backups b`).flatMap((row) => {
-		const id = asString(row.id);
-		const cryptoKeyId = asString(row.crypto_key_id);
-		const sealedRootKey = sealedParts(asBytes(row.encrypted_key), asBytes(row.nonce));
-		const kdfSalt = asBytes(row.kdf_salt);
-		const kdfParamsJson = asString(row.kdf_params_json);
-		if (!id || !cryptoKeyId || !sealedRootKey || !kdfSalt || !kdfParamsJson) return [];
-		return [{
-			id,
-			cryptoKeyId,
-			sealedRootKey,
-			kdfSalt,
-			kdfParamsJson
-		}];
-	});
+/** The manifest’s row, else the active root key’s: the same row in every backup the app makes
+*  (spec §7.1). */
+function keyBackupRow(db, manifestRowId) {
+	const rows = db.all("SELECT id, crypto_key_id, encrypted_key, kdf_salt, kdf_params_json FROM crypto_key_backups");
 	const activeId = activeRootKeyId(db);
-	const rank = (row) => {
-		if (row.id === manifestRowId) return 0;
-		if (row.cryptoKeyId === activeId) return 1;
-		return 2;
+	const row = rows.find((candidate) => manifestRowId !== null && asString(candidate.id) === manifestRowId) ?? rows.find((candidate) => activeId !== null && asString(candidate.crypto_key_id) === activeId);
+	if (!row) return null;
+	const cryptoKeyId = asString(row.crypto_key_id);
+	const encryptedKey = asBytes(row.encrypted_key);
+	const split = encryptedKey ? splitPacked(encryptedKey) : null;
+	const kdfSalt = asBytes(row.kdf_salt);
+	const kdfParamsJson = asString(row.kdf_params_json);
+	if (!cryptoKeyId || !split?.ok || !kdfSalt || !kdfParamsJson) return null;
+	return {
+		cryptoKeyId,
+		sealedRootKey: split.parts,
+		kdfSalt,
+		kdfParamsJson
 	};
-	return rows.sort((a, b) => rank(a) - rank(b));
 }
-/** The second Argon2id run: the passphrase against the key row’s own salt. */
-function unlockRootKey(db, passphrase, manifestRowId) {
-	const rows = keyBackupRows(db, manifestRowId);
-	if (rows.length === 0) throw new ReaderError("no-key");
-	const normalized = normalizePassphrase(passphrase);
-	for (const row of rows) {
-		let params;
-		try {
-			params = JSON.parse(row.kdfParamsJson);
-		} catch {
-			continue;
-		}
-		if (!isSupportedKdf(params)) continue;
-		let backupKey = null;
-		try {
-			backupKey = deriveKey(normalized, row.kdfSalt, params);
-			const rootKey = open(backupKey, row.sealedRootKey.nonce, row.sealedRootKey.ciphertext, aad.keyBackup(row.cryptoKeyId));
-			if (rootKey) return rootKey;
-		} catch (error) {
-			if (isOutOfMemory(error)) throw new ReaderError("out-of-memory");
-			throw error;
-		} finally {
-			wipe(backupKey);
-		}
+function kdfParamsOf(row) {
+	let params;
+	try {
+		params = JSON.parse(row.kdfParamsJson);
+	} catch {
+		return null;
 	}
-	throw new ReaderError("earlier-passphrase-needed");
+	return isSupportedKdf(params) ? params : null;
+}
+/** The second Argon2id run: the passphrase against the key row’s own salt. The row opens with the
+*  passphrase that opened the archive (spec §7.1), so a row that won’t is damage. */
+function unlockRootKey(db, passphrase, manifestRowId) {
+	const row = keyBackupRow(db, manifestRowId);
+	if (!row) throw new ReaderError("damaged", "The backup has no readable key row.");
+	const params = kdfParamsOf(row);
+	if (!params) throw new ReaderError("damaged", "The key row’s key-stretching settings aren’t the expected ones.");
+	let backupKey = null;
+	let rootKey;
+	try {
+		backupKey = deriveKey(normalizePassphrase(passphrase), row.kdfSalt, params);
+		rootKey = open(backupKey, row.sealedRootKey.nonce, row.sealedRootKey.ciphertext, aad.keyBackup(row.cryptoKeyId));
+	} catch (error) {
+		if (isOutOfMemory(error)) throw new ReaderError("out-of-memory");
+		throw error;
+	} finally {
+		wipe(backupKey);
+	}
+	if (!rootKey) throw new ReaderError("damaged", "The key row doesn’t open with the passphrase that opened the backup.");
+	return rootKey;
 }
 var KeyRing = class {
 	rows = /* @__PURE__ */ new Map();
@@ -7492,14 +7454,13 @@ var KeyRing = class {
 	rootKey;
 	constructor(db, rootKey) {
 		this.rootKey = rootKey;
-		if (!db.hasTable("crypto_keys")) return;
-		for (const row of db.all(`SELECT k.id, k.encrypted_key, ${db.column("crypto_keys", "k", "nonce", "nonce")}, k.checksum
-       FROM crypto_keys k WHERE k.type = 'data_encryption_key'`)) {
+		for (const row of db.all(`SELECT id, encrypted_key, checksum FROM crypto_keys WHERE type = 'data_encryption_key'`)) {
 			const id = asString(row.id);
-			const sealedKey = sealedParts(asBytes(row.encrypted_key), asBytes(row.nonce));
+			const encryptedKey = asBytes(row.encrypted_key);
+			const split = encryptedKey ? splitPacked(encryptedKey) : null;
 			const sum = asBytes(row.checksum);
-			if (id && sealedKey) this.rows.set(id, {
-				sealedKey,
+			if (id && split?.ok) this.rows.set(id, {
+				sealedKey: split.parts,
 				checksum: sum ? toHex(sum) : null
 			});
 		}
@@ -7527,13 +7488,12 @@ var KeyRing = class {
 };
 // src/core/photos.ts
 var unit = (value) => value === null ? .5 : Math.min(1, Math.max(0, value));
-/** Archives from 2026-12-03 (spec §8.3): each photo is one `YWG1` file under its own key. */
+/** Each photo is one `YWG1` file under its own key (spec §8.3). */
 function readPhotos(db, keys, photoFiles) {
 	const photos = {
 		journeys: /* @__PURE__ */ new Map(),
 		milestones: /* @__PURE__ */ new Map()
 	};
-	if (!db.hasTable("photos")) return photos;
 	for (const row of db.all(`SELECT id, created_at, journey_id, milestone_id, crypto_key_id, src, width, height,
             focus_x, focus_y
      FROM photos`)) {
@@ -7643,6 +7603,11 @@ var ANSWER_TYPES = /* @__PURE__ */ new Set([
 	"fail_reason",
 	"reflection"
 ]);
+/** The recording and its transcript, for the `sessions s`, `recordings r`, and `transcripts t` of a query. */
+var ENTRY_COLUMNS = `s.flow AS flow, r.id AS recording_id, r.recording_type_id AS recording_type,
+  r.created_at AS recording_created_at, r.src AS src, r.duration_ms AS duration_ms,
+  r.crypto_key_id AS crypto_key_id, r.prompt_key AS prompt_key,
+  t.id AS transcript_id, t.encrypted_text AS encrypted_text`;
 function recordingFileName(src) {
 	const last = (src.split("?")[0]?.split("#")[0] ?? src).split("/").pop();
 	if (!last) return null;
@@ -7652,46 +7617,16 @@ function recordingFileName(src) {
 		return last;
 	}
 }
-function entrySelect(db, withTranscripts) {
-	const columns = [
-		db.columns("sessions").has("flow") ? "COALESCE(s.flow, 'core') AS flow" : "'core' AS flow",
-		"r.id AS recording_id",
-		"r.recording_type_id AS recording_type",
-		"r.created_at AS recording_created_at",
-		"r.src AS src",
-		db.column("recordings", "r", "duration_ms", "duration_ms"),
-		"r.crypto_key_id AS crypto_key_id",
-		db.column("recordings", "r", "prompt_key", "prompt_key")
-	];
-	if (withTranscripts) columns.push("t.id AS transcript_id", "t.encrypted_text AS encrypted_text", db.column("transcripts", "t", "text_nonce", "text_nonce"));
-	else columns.push("NULL AS transcript_id", "NULL AS encrypted_text", "NULL AS text_nonce");
-	return columns.join(", ");
-}
-/** A journey's name, plain before 2026-11-27 and sealed since (spec §8.2, §10.5). */
-function journeySelect(db) {
-	const columns = db.columns("journeys");
-	if (!db.columns("journey_milestones").has("milestone_id")) return null;
-	if (columns.has("encrypted_name")) return `NULL AS journey_name, j.id AS journey_id, j.crypto_key_id AS journey_key_id,
-            j.encrypted_name AS encrypted_journey_name, j.set_aside_at AS set_aside_at`;
-	if (columns.has("name")) return `j.name AS journey_name, NULL AS journey_id, NULL AS journey_key_id,
-            NULL AS encrypted_journey_name, j.set_aside_at AS set_aside_at`;
-	return null;
-}
 var LogbookBuilder = class {
 	db;
 	keys;
 	entries;
-	withTranscripts;
 	photos;
 	constructor(db, keys, innerEntries, photoFiles) {
 		this.db = db;
 		this.keys = keys;
 		this.entries = innerEntries;
-		this.withTranscripts = db.hasTable("transcripts");
 		this.photos = readPhotos(db, keys, photoFiles);
-	}
-	transcriptJoin() {
-		return this.withTranscripts ? "LEFT JOIN transcripts t ON t.recording_id = r.id" : "";
 	}
 	entryFrom(row, kind) {
 		const recordingId = asString(row.recording_id) ?? "";
@@ -7706,9 +7641,9 @@ var LogbookBuilder = class {
 		const transcriptId = asString(row.transcript_id);
 		const encryptedText = asBytes(row.encrypted_text);
 		if (transcriptId && encryptedText) {
-			const sealed = sealedParts(encryptedText, asBytes(row.text_nonce));
+			const split = splitPacked(encryptedText);
 			const key = this.keys.dataKey(cryptoKeyId);
-			const plaintext = key && sealed ? open(key, sealed.nonce, sealed.ciphertext, aad.transcript(transcriptId)) : null;
+			const plaintext = key && split.ok ? open(key, split.parts.nonce, split.parts.ciphertext, aad.transcript(transcriptId)) : null;
 			if (plaintext) {
 				text = new TextDecoder().decode(plaintext);
 				textProblem = null;
@@ -7730,14 +7665,12 @@ var LogbookBuilder = class {
 		};
 	}
 	days() {
-		const sessionColumns = this.db.columns("sessions");
-		const optional = (column) => sessionColumns.has(column) ? `s.${column} AS ${column}` : `NULL AS ${column}`;
 		const rows = this.db.all(`SELECT s.id AS session_id, s.created_at AS session_created_at, s.status_id AS session_status,
-              ${optional("check_at")}, ${optional("did_goal")}, ${entrySelect(this.db, this.withTranscripts)}
+              s.check_at AS check_at, s.did_goal AS did_goal, ${ENTRY_COLUMNS}
        FROM sessions s
        JOIN recordings r ON r.session_id = s.id AND r.status_id = 'done'
          AND r.recording_type_id IN ('goal', 'celebration', 'fail_reason', 'reflection')
-       ${this.transcriptJoin()}
+       LEFT JOIN transcripts t ON t.recording_id = r.id
        WHERE s.status_id != 'pending'
        ORDER BY s.created_at DESC, s.id DESC, r.created_at DESC`);
 		const days = [];
@@ -7765,15 +7698,11 @@ var LogbookBuilder = class {
 		}
 		return days;
 	}
-	aims() {
-		const milestoneColumns = this.db.columns("milestones");
-		return milestoneColumns.has("recording_id") && milestoneColumns.has("closed_at") && !milestoneColumns.has("session_id") ? this.aimsFromMilestones() : this.aimsFromSessions();
-	}
-	/** Text in the sealed column was never sealed and reads as it is. Null when it won't open. */
+	/** Text in the sealed column was never sealed and reads as it is (spec §8.2). Null when it won't open. */
 	journeyNameFrom(row) {
-		const plain = row.journey_name ?? row.encrypted_journey_name;
-		if (typeof plain === "string") return plain;
-		const blob = asBytes(row.encrypted_journey_name);
+		const value = row.encrypted_journey_name;
+		if (typeof value === "string") return value;
+		const blob = asBytes(value);
 		const journeyId = asString(row.journey_id);
 		const keyId = asString(row.journey_key_id);
 		if (!blob || !journeyId || !keyId) return null;
@@ -7783,21 +7712,18 @@ var LogbookBuilder = class {
 		const padded = open(key, split.parts.nonce, split.parts.ciphertext, aad.journeyName(journeyId));
 		return padded ? unpadText(padded) : null;
 	}
-	aimsFromMilestones() {
-		const journeyColumns = journeySelect(this.db);
-		const hasJourneys = journeyColumns !== null;
-		const journeyJoin = hasJourneys ? `LEFT JOIN journey_milestones jm ON jm.milestone_id = m.id
-         LEFT JOIN journeys j ON j.id = jm.journey_id` : "";
+	aims() {
 		const rows = this.db.all(`SELECT m.id AS milestone_id, m.created_at AS milestone_created_at, m.reached_at AS reached_at,
-              m.closed_at AS closed_at, ${this.db.column("milestones", "m", "focused_at", "focused_at")},
-              ${journeyColumns ?? "NULL AS set_aside_at"},
-              ${hasJourneys ? "jm.journey_id AS owner_journey_id" : "NULL AS owner_journey_id"},
-              ${entrySelect(this.db, this.withTranscripts)}
+              m.closed_at AS closed_at, m.focused_at AS focused_at,
+              j.id AS journey_id, j.crypto_key_id AS journey_key_id,
+              j.encrypted_name AS encrypted_journey_name, j.set_aside_at AS set_aside_at,
+              ${ENTRY_COLUMNS}
        FROM milestones m
        JOIN recordings r ON r.id = m.recording_id
        JOIN sessions s ON s.id = r.session_id
-       ${journeyJoin}
-       ${this.transcriptJoin()}
+       LEFT JOIN journey_milestones jm ON jm.milestone_id = m.id
+       LEFT JOIN journeys j ON j.id = jm.journey_id
+       LEFT JOIN transcripts t ON t.recording_id = r.id
        ORDER BY m.created_at DESC, m.id DESC`);
 		const counts = readCounts(this.db, this.keys, rows.map((row) => ({
 			id: asString(row.milestone_id) ?? "",
@@ -7811,47 +7737,13 @@ var LogbookBuilder = class {
 			closedAt: asNumber(row.closed_at),
 			journeyName: this.journeyNameFrom(row),
 			counts: counts.get(asString(row.milestone_id) ?? "") ?? [],
-			photo: this.photos.milestones.get(asString(row.milestone_id) ?? "") ?? this.photos.journeys.get(asString(row.owner_journey_id) ?? "") ?? null,
+			photo: this.photos.milestones.get(asString(row.milestone_id) ?? "") ?? this.photos.journeys.get(asString(row.journey_id) ?? "") ?? null,
 			focusedAt: asNumber(row.focused_at),
 			setAside: asNumber(row.set_aside_at) !== null,
 			entry: this.entryFrom(row, "aim")
 		}));
-		if (!hasJourneys) return aims.map(({ focusedAt: _f, setAside: _s, ...aim }) => aim);
 		const current = [...aims.filter((aim) => aim.reachedAt === null && !aim.setAside)].sort((a, b) => (b.focusedAt ?? b.createdAt) - (a.focusedAt ?? a.createdAt))[0];
 		return (current ? [current, ...aims.filter((aim) => aim !== current)] : aims).map(({ focusedAt: _f, setAside: _s, ...aim }) => aim);
-	}
-	/** Before the milestones table: the same rule the 2026-10-29 backfill migration used. */
-	aimsFromSessions() {
-		const sessionColumns = this.db.columns("sessions");
-		if (!sessionColumns.has("flow")) return [];
-		const optional = (column) => sessionColumns.has(column) ? `s.${column} AS ${column}` : `NULL AS ${column}`;
-		const rows = this.db.all(`SELECT s.id AS session_id, ${optional("did_goal")}, ${optional("confirmed_at")},
-              ${entrySelect(this.db, this.withTranscripts)}
-       FROM sessions s
-       JOIN recordings r ON r.session_id = s.id AND r.status_id = 'done' AND r.recording_type_id = 'goal'
-       ${this.transcriptJoin()}
-       WHERE s.flow = 'aim' AND s.status_id = 'done'
-       ORDER BY r.created_at DESC, r.id DESC`);
-		const aims = [];
-		const seen = /* @__PURE__ */ new Set();
-		for (const row of rows) {
-			const sessionId = asString(row.session_id) ?? "";
-			if (seen.has(sessionId)) continue;
-			seen.add(sessionId);
-			const entry = this.entryFrom(row, "aim");
-			const newer = aims[aims.length - 1];
-			aims.push({
-				id: sessionId,
-				createdAt: entry.createdAt,
-				reachedAt: asNumber(row.did_goal) === 1 ? asNumber(row.confirmed_at) : null,
-				closedAt: newer ? newer.createdAt : null,
-				journeyName: null,
-				counts: [],
-				photo: null,
-				entry
-			});
-		}
-		return aims;
 	}
 };
 function outcomeFor(didGoal, status) {
@@ -7871,9 +7763,8 @@ async function readPhotoFiles(entries) {
 	}
 	return files;
 }
-/** Second step: open the database and unlock the words. `passphrase` defaults to the one that
-*  opened the archive; pass an earlier one when this throws `earlier-passphrase-needed`. */
-async function unlockBackup(archive, { loadSql, passphrase = archive.passphrase, onProgress = () => {} }) {
+/** Second step: open the database and unlock the words with the passphrase that opened the archive. */
+async function unlockBackup(archive, { loadSql, onProgress = () => {} }) {
 	await onProgress("opening-database");
 	const databasePath = archive.manifest?.database?.filename ?? [...archive.entries.keys()].find((path) => path.endsWith(".yearwego.backup.db")) ?? null;
 	const databaseEntry = databasePath ? archive.entries.get(databasePath) : void 0;
@@ -7884,7 +7775,7 @@ async function unlockBackup(archive, { loadSql, passphrase = archive.passphrase,
 	await onProgress("unlocking-words");
 	let rootKey;
 	try {
-		rootKey = unlockRootKey(db, passphrase, archive.manifest?.encryption?.crypto_key_backup_id ?? null);
+		rootKey = unlockRootKey(db, archive.passphrase, archive.manifest?.encryption?.crypto_key_backup_id ?? null);
 	} catch (error) {
 		db.close();
 		throw error;
@@ -10837,7 +10728,11 @@ function renderStart() {
 		panel.append(progress.view);
 		showOpening();
 		try {
-			await unlockAndShow(await unsealArchive(readFiles(fileInput.files), passphrase.input.value, progress.onProgress), void 0, progress, panel);
+			opened = await unlockBackup(await unsealArchive(readFiles(fileInput.files), passphrase.input.value, progress.onProgress), {
+				loadSql: loadSqlInBrowser,
+				onProgress: progress.onProgress
+			});
+			renderLogbook(opened);
 		} catch (caught) {
 			progress.view.remove();
 			form.hidden = false;
@@ -10899,53 +10794,6 @@ function openingView(names) {
 		view,
 		onProgress
 	};
-}
-async function unlockAndShow(archive, earlierPassphrase, progress, panel) {
-	try {
-		opened = await unlockBackup(archive, {
-			loadSql: loadSqlInBrowser,
-			passphrase: earlierPassphrase,
-			onProgress: progress.onProgress
-		});
-		renderLogbook(opened);
-	} catch (caught) {
-		if (caught instanceof ReaderError && caught.code === "earlier-passphrase-needed") {
-			askForEarlierPassphrase(archive, progress, panel, Boolean(earlierPassphrase));
-			return;
-		}
-		throw caught;
-	}
-}
-function askForEarlierPassphrase(archive, progress, panel, triedOnce) {
-	const passphrase = passphraseField("earlier-passphrase", "Your earlier passphrase", new ReaderError("earlier-passphrase-needed").message);
-	const button = h("button", {
-		type: "submit",
-		class: "button"
-	}, "Unlock");
-	const error = errorLine(triedOnce ? "That earlier passphrase didn’t unlock your words either. Try another." : "");
-	const form = h("form", { novalidate: true }, passphrase.field, h("div", { class: "field" }, button, error));
-	progress.view.hidden = true;
-	panel.append(form);
-	form.addEventListener("submit", async (event) => {
-		event.preventDefault();
-		if (!passphrase.input.value) {
-			setError(error, "Enter your earlier passphrase.");
-			passphrase.input.focus();
-			return;
-		}
-		const value = passphrase.input.value;
-		form.remove();
-		progress.view.hidden = false;
-		try {
-			await unlockAndShow(archive, value, progress, panel);
-		} catch (caught) {
-			progress.view.hidden = true;
-			panel.append(form);
-			setError(error, messageFor(caught));
-			passphrase.input.focus();
-		}
-	});
-	passphrase.input.focus();
 }
 /** A play button with the recording's length; it decrypts and opens a player only when pressed. */
 function playerFor(backup, entry, label) {

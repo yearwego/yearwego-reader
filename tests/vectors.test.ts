@@ -10,7 +10,6 @@ import {
   hash32,
   open,
   ready,
-  sealedParts,
   splitPacked,
   unpadText,
 } from '../src/core/crypto';
@@ -20,6 +19,14 @@ import { vectors } from './helpers';
 const v = vectors();
 const hex = (bytes: Uint8Array) => sodium.to_hex(bytes);
 const bytes = (text: string) => sodium.from_hex(text);
+
+/** A packed `YWG1` blob's nonce and ciphertext, its nonce checked against the vector's own. */
+const unpack = (vector: { packed_hex: string; nonce_hex: string }) => {
+  const split = splitPacked(bytes(vector.packed_hex));
+  if (!split.ok) throw new Error(split.reason);
+  expect(hex(split.parts.nonce)).toBe(vector.nonce_hex);
+  return split.parts;
+};
 
 describe('known-answer vectors from the app (spec/vectors.json)', () => {
   beforeAll(async () => {
@@ -74,7 +81,8 @@ describe('known-answer vectors from the app (spec/vectors.json)', () => {
     const key = deriveKey(v.passphrase, bytes(row.kdf_salt_hex), JSON.parse(row.kdf_params_json));
     expect(hex(key)).toBe(row.key_hex);
     expect(aad.keyBackup(row.crypto_key_id)).toBe(row.aad);
-    const rootKey = open(key, bytes(row.nonce_hex), bytes(row.encrypted_key_hex), row.aad);
+    const sealed = unpack(row);
+    const rootKey = open(key, sealed.nonce, sealed.ciphertext, row.aad);
     expect(rootKey && hex(rootKey)).toBe(row.root_key_hex);
     expect(checksum(rootKey!)).toBe(row.root_key_checksum_hex);
   });
@@ -82,7 +90,8 @@ describe('known-answer vectors from the app (spec/vectors.json)', () => {
   it('unwraps a data encryption key and checks it', () => {
     const row = v.data_encryption_key;
     expect(aad.dataKey(row.crypto_key_id)).toBe(row.aad);
-    const dek = open(bytes(row.root_key_hex), bytes(row.nonce_hex), bytes(row.encrypted_key_hex), row.aad);
+    const sealed = unpack(row);
+    const dek = open(bytes(row.root_key_hex), sealed.nonce, sealed.ciphertext, row.aad);
     expect(dek && hex(dek)).toBe(row.dek_hex);
     expect(checksum(dek!)).toBe(row.checksum_hex);
   });
@@ -94,10 +103,8 @@ describe('known-answer vectors from the app (spec/vectors.json)', () => {
     expect(aad.milestoneMeasureTarget(count.milestone_measure_id)).toBe(count.target_total.aad);
     for (const field of ['name', 'value', 'target_total'] as const) {
       const vector = count[field];
-      const openCount = (aadText: string) => {
-        const parts = sealedParts(bytes(vector.packed_hex), null);
-        return parts && open(bytes(count.dek_hex), parts.nonce, parts.ciphertext, aadText);
-      };
+      const sealed = unpack(vector);
+      const openCount = (aadText: string) => open(bytes(count.dek_hex), sealed.nonce, sealed.ciphertext, aadText);
       const padded = openCount(vector.aad);
       expect(padded && hex(padded)).toBe(vector.padded_hex);
       expect(unpadText(padded!)).toBe(vector.text);
@@ -109,26 +116,9 @@ describe('known-answer vectors from the app (spec/vectors.json)', () => {
   it('decrypts a transcript', () => {
     const row = v.transcript;
     expect(aad.transcript(row.transcript_id)).toBe(row.aad);
-    const plaintext = open(bytes(row.dek_hex), bytes(row.text_nonce_hex), bytes(row.encrypted_text_hex), row.aad);
+    const sealed = unpack(row);
+    const plaintext = open(bytes(row.dek_hex), sealed.nonce, sealed.ciphertext, row.aad);
     expect(new TextDecoder().decode(plaintext!)).toBe(row.text);
-  });
-
-  it('opens each sealed column in the packed layout too', () => {
-    const backupKey = bytes(v.key_backup.key_hex);
-    const rootKey = sealedParts(bytes(v.key_backup.packed_hex), null)!;
-    expect(hex(open(backupKey, rootKey.nonce, rootKey.ciphertext, v.key_backup.aad)!)).toBe(
-      v.key_backup.root_key_hex,
-    );
-
-    const dataKey = sealedParts(bytes(v.data_encryption_key.packed_hex), null)!;
-    expect(
-      hex(open(bytes(v.data_encryption_key.root_key_hex), dataKey.nonce, dataKey.ciphertext, v.data_encryption_key.aad)!),
-    ).toBe(v.data_encryption_key.dek_hex);
-
-    const text = sealedParts(bytes(v.transcript.packed_hex), null)!;
-    expect(
-      new TextDecoder().decode(open(bytes(v.transcript.dek_hex), text.nonce, text.ciphertext, v.transcript.aad)!),
-    ).toBe(v.transcript.text);
   });
 
   it('opens a journey’s sealed name and removes its padding', () => {
@@ -154,21 +144,13 @@ describe('known-answer vectors from the app (spec/vectors.json)', () => {
     expect(open(bytes(photo.dek_hex), split.parts.nonce, split.parts.ciphertext, aad.photo('another', photo.crypto_key_id))).toBeNull();
   });
 
-  it('prefers a separate nonce column over splitting the value', () => {
-    const row = v.transcript;
-    const parts = sealedParts(bytes(row.encrypted_text_hex), bytes(row.text_nonce_hex))!;
-    expect(hex(parts.nonce)).toBe(row.text_nonce_hex);
-    expect(hex(parts.ciphertext)).toBe(row.encrypted_text_hex);
-  });
-
   it('refuses a value that is not a packed blob, without throwing', () => {
     const packed = bytes(v.transcript.packed_hex);
     expect(splitPacked(packed.subarray(0, 40))).toEqual({ ok: false, reason: 'too-short' });
-    expect(splitPacked(bytes(v.transcript.encrypted_text_hex))).toEqual({ ok: false, reason: 'not-ours' });
+    expect(splitPacked(packed.subarray(5))).toEqual({ ok: false, reason: 'not-ours' });
     const newer = packed.slice();
     newer[4] = 0x02;
     expect(splitPacked(newer)).toEqual({ ok: false, reason: 'newer' });
-    expect(sealedParts(newer, null)).toBeNull();
   });
 
   it('builds every audio chunk AAD the same way', () => {
