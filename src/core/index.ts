@@ -20,6 +20,7 @@ export type { Aim, Day, Entry, Outcome } from './logbook';
 export { countLine, countValue } from './counts';
 export type { Count, CountEntry, CountFormat, CountKind } from './counts';
 export { coverPhotoPosition } from './photos';
+export { CHECK_IN_QUESTION } from './prompts';
 export type { Photo } from './photos';
 export type { IntegrityProblem, IntegrityReport } from './manifest';
 

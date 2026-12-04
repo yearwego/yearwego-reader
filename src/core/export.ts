@@ -2,6 +2,7 @@ import { countLine, countValue } from "./counts";
 import type { DecryptedAudio } from "./audio";
 import type { Aim, Day, Entry, Outcome } from "./logbook";
 import type { IntegrityProblem } from "./manifest";
+import { CHECK_IN_QUESTION } from "./prompts";
 import { ZipBuilder } from "./zip";
 
 export type ExportSource = {
@@ -228,8 +229,7 @@ export function buildMarkdown(
         "",
       );
     }
-    if (day.checkInQuestion)
-      out.push(`**${day.checkInQuestion}** ${outcomeWords(day.outcome)}`, "");
+    out.push(`**${CHECK_IN_QUESTION}** ${outcomeWords(day.outcome)}`, "");
     if (day.answer)
       out.push(
         entryMarkdown(day.answer, written.get(day.answer.recordingId) ?? null),
@@ -306,9 +306,9 @@ export function buildJson(
         date: localDate(day.createdAt),
         startedAt: iso(day.createdAt),
         checkInDueAt: iso(day.checkAt),
-        kind: day.flow === "core" ? "day" : day.flow,
-        checkInQuestion: day.checkInQuestion,
-        outcome: day.checkInQuestion ? day.outcome : null,
+        kind: "day",
+        checkInQuestion: CHECK_IN_QUESTION,
+        outcome: day.outcome,
         intention: entryJson(day.intention, written),
         answer: entryJson(day.answer, written),
       })),

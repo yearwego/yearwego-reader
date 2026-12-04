@@ -21,7 +21,6 @@ import {
   fixture,
   fixtureBytes,
   GOLDEN,
-  GOLDEN_COMPASS,
   GOLDEN_COUNTS,
   GOLDEN_PHOTOS,
   innerFiles,
@@ -87,7 +86,6 @@ describe('the golden archive made by the app’s backup code', () => {
     expect(unanswered!.intention!.textProblem).toBe('not-transcribed');
     expect(unanswered!.intention!.audioInBackup).toBe(true);
 
-    expect(missed!.checkInQuestion).toBe('Did you do it?');
     expect(missed!.answer!.question).toBe('What got in the way?');
     expect(missed!.answer!.text).toContain('Work ran late');
 
@@ -197,28 +195,6 @@ describe('the golden archive made by the app’s backup code', () => {
     const header = JSON.parse(new TextDecoder().decode(outer[headerName]));
     outer[headerName] = new TextEncoder().encode(JSON.stringify({ ...header, backupFormatVersion: 2 }));
     await expectReaderError(unsealArchive([asFile(GOLDEN, zipSync(outer))], PASSPHRASE), 'unsupported-version');
-  });
-});
-
-describe('a golden archive with a monthly session from before 2026-10-29 (spec §10.5)', () => {
-  let backup: OpenedBackup;
-
-  beforeAll(async () => {
-    await ready();
-    backup = await openBackup([fixture(GOLDEN_COMPASS)], PASSPHRASE, { loadSql });
-  });
-
-  it('passes every integrity check', () => {
-    expect(backup.integrity.problems).toEqual([]);
-  });
-
-  it('reads the monthly session as a plain entry with its question', () => {
-    const monthly = backup.days.find((day) => day.flow === 'compass')!;
-    expect(monthly.checkInQuestion).toBe('Are you closer to what matters to you?');
-    expect(monthly.outcome).toBe('did-it');
-    expect(monthly.intention!.question).toBe('What matters to you in the next 30 days?');
-    expect(monthly.answer!.question).toBe('What moved you closer? Call out your wins.');
-    expect(backup.days).toHaveLength(5);
   });
 });
 

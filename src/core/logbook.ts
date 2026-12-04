@@ -3,7 +3,7 @@ import { readPhotos, type Photo, type Photos } from './photos';
 import { aad, open, splitPacked, unpadText } from './crypto';
 import { asBytes, asNumber, asString, type BackupDatabase, type Row } from './database';
 import type { KeyRing } from './keys';
-import { checkInQuestionFor, questionFor } from './prompts';
+import { questionFor } from './prompts';
 import type { ZipEntries } from './zip';
 
 export type EntryKind = 'intention' | 'answer' | 'aim';
@@ -29,12 +29,9 @@ export type Outcome = 'did-it' | 'didnt' | 'waiting' | 'no-answer';
 
 export type Day = {
   sessionId: string;
-  flow: string;
   createdAt: number;
   checkAt: number | null;
   outcome: Outcome;
-  /** “Did you do it?”, or the older monthly question; null where there was no yes or no. */
-  checkInQuestion: string | null;
   intention: Entry | null;
   answer: Entry | null;
 };
@@ -52,9 +49,6 @@ export type Aim = {
   photo: Photo | null;
   entry: Entry;
 };
-
-const DAY_FLOWS = new Set(['core', 'compass', 'horizon']);
-const ANSWER_TYPES = new Set(['celebration', 'fail_reason', 'reflection']);
 
 /** The recording and its transcript, for the `sessions s`, `recordings r`, and `transcripts t` of a query. */
 const ENTRY_COLUMNS = `s.flow AS flow, r.id AS recording_id, r.recording_type_id AS recording_type,
@@ -141,35 +135,30 @@ export class LogbookBuilder {
               s.check_at AS check_at, s.did_goal AS did_goal, ${ENTRY_COLUMNS}
        FROM sessions s
        JOIN recordings r ON r.session_id = s.id AND r.status_id = 'done'
-         AND r.recording_type_id IN ('goal', 'celebration', 'fail_reason', 'reflection')
+         AND r.recording_type_id IN ('goal', 'celebration', 'fail_reason')
        LEFT JOIN transcripts t ON t.recording_id = r.id
-       WHERE s.status_id != 'pending'
+       WHERE s.flow = 'core' AND s.status_id != 'pending'
        ORDER BY s.created_at DESC, s.id DESC, r.created_at DESC`,
     );
 
     const days: Day[] = [];
     let current: Day | null = null;
     for (const row of rows) {
-      const flow = asString(row.flow) ?? 'core';
-      if (!DAY_FLOWS.has(flow)) continue;
       const sessionId = asString(row.session_id) ?? '';
       if (!current || current.sessionId !== sessionId) {
         current = {
           sessionId,
-          flow,
           createdAt: asNumber(row.session_created_at) ?? 0,
           checkAt: asNumber(row.check_at),
           outcome: outcomeFor(asNumber(row.did_goal), asString(row.session_status)),
-          checkInQuestion: checkInQuestionFor(flow),
           intention: null,
           answer: null,
         };
         days.push(current);
       }
-      const recordingType = asString(row.recording_type) ?? '';
-      if (recordingType === 'goal') {
+      if (asString(row.recording_type) === 'goal') {
         current.intention ??= this.entryFrom(row, 'intention');
-      } else if (ANSWER_TYPES.has(recordingType)) {
+      } else {
         current.answer ??= this.entryFrom(row, 'answer');
       }
     }
