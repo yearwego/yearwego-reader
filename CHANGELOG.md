@@ -21,6 +21,10 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 
 - The browser tab shows the YearWeGo Y mark, the same icon as yearwego.com, in place of a plain green ring.
 
+### Removed
+
+- The step that asked for an earlier passphrase. Every backup the reader opens keeps the key to your words under the passphrase you typed, so when that key is missing or won’t open, the reader says the backup is damaged.
+
 ### Fixed
 
 - Opens large backups. A year of recordings or more used to stop with “Part of this backup is damaged”.

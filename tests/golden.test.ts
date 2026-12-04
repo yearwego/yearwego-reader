@@ -21,16 +21,15 @@ import {
   fixture,
   fixtureBytes,
   GOLDEN,
+  GOLDEN_COMPASS,
   GOLDEN_COUNTS,
   GOLDEN_PHOTOS,
-  GOLDEN_NO_MILESTONES,
-  GOLDEN_SECOND_PASSPHRASE,
-  GOLDEN_SEPARATE_NONCES,
   innerFiles,
   loadSql,
   resealWith,
   sealStream,
   vectors,
+  withDatabase,
   withSealed,
 } from './helpers';
 
@@ -201,22 +200,19 @@ describe('the golden archive made by the app’s backup code', () => {
   });
 });
 
-describe('an archive from before the milestones table', () => {
+describe('a golden archive with a monthly session from before 2026-10-29 (spec §10.5)', () => {
   let backup: OpenedBackup;
 
   beforeAll(async () => {
-    backup = await openBackup([fixture(GOLDEN_NO_MILESTONES)], PASSPHRASE, { loadSql });
+    await ready();
+    backup = await openBackup([fixture(GOLDEN_COMPASS)], PASSPHRASE, { loadSql });
   });
 
-  it('rebuilds where you’re headed from the aim sessions', () => {
-    expect(backup.aims).toHaveLength(2);
-    expect(backup.aims[0]!.closedAt).toBeNull();
-    expect(backup.aims[1]!.reachedAt).not.toBeNull();
-    expect(backup.aims[1]!.closedAt).toBe(backup.aims[0]!.createdAt);
-    expect(backup.aims[1]!.entry.text).toBe('I want to run a 5K without stopping.');
+  it('passes every integrity check', () => {
+    expect(backup.integrity.problems).toEqual([]);
   });
 
-  it('reads an older monthly session as a plain entry with its question', () => {
+  it('reads the monthly session as a plain entry with its question', () => {
     const monthly = backup.days.find((day) => day.flow === 'compass')!;
     expect(monthly.checkInQuestion).toBe('Are you closer to what matters to you?');
     expect(monthly.outcome).toBe('did-it');
@@ -226,57 +222,28 @@ describe('an archive from before the milestones table', () => {
   });
 });
 
-describe('an archive whose words are locked with an earlier passphrase', () => {
-  it('opens the archive, then asks for the earlier passphrase', async () => {
-    const archive = await unsealArchive([fixture(GOLDEN_SECOND_PASSPHRASE)], PASSPHRASE);
-    await expectReaderError(unlockBackup(archive, { loadSql }), 'earlier-passphrase-needed');
-    await expectReaderError(
-      unlockBackup(archive, { loadSql, passphrase: 'WRONG' }),
-      'earlier-passphrase-needed',
-    );
-    const backup = await unlockBackup(archive, { loadSql, passphrase: 'old-test' });
-    expect(backup.days).toHaveLength(4);
-    expect(backup.days[3]!.answer!.text).toBe('Ran the whole thing without stopping.');
-    backup.close();
-  });
-});
-
-describe('backups from before the app packed each nonce into its sealed value', () => {
-  let packed: OpenedBackup;
-  let separate: OpenedBackup;
+describe('the key row (spec §7.1)', () => {
+  let archive: UnsealedArchive;
 
   beforeAll(async () => {
-    packed = await openBackup([fixture(GOLDEN)], PASSPHRASE, { loadSql });
-    separate = await openBackup([fixture(GOLDEN_SEPARATE_NONCES)], PASSPHRASE, { loadSql });
+    await ready();
+    archive = await unsealArchive([fixture(GOLDEN)], PASSPHRASE);
   });
 
-  it('keep the nonce columns, which the packed golden no longer has', async () => {
-    const columnsOf = async (name: string, table: string) => {
-      const archive = await unsealArchive([fixture(name)], PASSPHRASE);
-      const SQL = await loadSql();
-      const dbPath = [...archive.entries.keys()].find((path) => path.endsWith('.yearwego.backup.db'))!;
-      const db = new SQL.Database(await archive.entries.get(dbPath)!.read());
-      const columns = db.exec(`PRAGMA table_info(${table})`)[0]!.values.map((row) => String(row[1]));
-      db.close();
-      return columns;
-    };
-    expect(await columnsOf(GOLDEN_SEPARATE_NONCES, 'transcripts')).toContain('text_nonce');
-    expect(await columnsOf(GOLDEN_SEPARATE_NONCES, 'crypto_keys')).toContain('nonce');
-    expect(await columnsOf(GOLDEN, 'transcripts')).not.toContain('text_nonce');
-    expect(await columnsOf(GOLDEN, 'crypto_keys')).not.toContain('nonce');
-    expect(await columnsOf(GOLDEN, 'crypto_key_backups')).not.toContain('nonce');
+  const unlockChanged = async (statement: string) => {
+    const changed = await withDatabase(GOLDEN, archive, (run) => run(statement));
+    return unlockBackup(await unsealArchive([changed], PASSPHRASE), { loadSql });
+  };
+
+  it('finds the active root key’s row when the manifest names another', async () => {
+    const opened = await unlockChanged(`UPDATE crypto_key_backups SET id = 'not-the-manifest-row'`);
+    expect(opened.days[3]!.answer!.text).toBe('Ran the whole thing without stopping.');
+    opened.close();
   });
 
-  it('read the same words, answers, and recordings in either layout', async () => {
-    const words = (backup: OpenedBackup) => ({
-      aims: backup.aims.map((aim) => aim.entry.text),
-      days: backup.days.map((day) => [day.outcome, day.intention?.text ?? null, day.answer?.text ?? null]),
-      problems: backup.days.map((day) => day.intention?.textProblem ?? null),
-    });
-    expect(words(separate)).toEqual(words(packed));
-    expect(separate.integrity.ok).toBe(true);
-    const result = await separate.decryptAudio(separate.days[3]!.intention!);
-    expect(result.ok).toBe(true);
+  it('calls a backup damaged when its key row is gone or won’t open with its passphrase', async () => {
+    await expectReaderError(unlockChanged('DELETE FROM crypto_key_backups'), 'damaged');
+    await expectReaderError(unlockChanged('UPDATE crypto_key_backups SET kdf_salt = randomblob(16)'), 'damaged');
   });
 });
 
@@ -395,7 +362,7 @@ describe('a golden archive with cover photos (spec §8.3)', () => {
   });
 });
 
-describe('an archive from before cover photos', () => {
+describe('a backup with no photos', () => {
   it('opens with no photos', async () => {
     const opened = await openBackup([fixture(GOLDEN)], PASSPHRASE, { loadSql });
     expect(opened.aims.every((aim) => aim.photo === null)).toBe(true);

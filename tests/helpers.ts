@@ -32,11 +32,8 @@ export function vectors() {
 }
 
 export const GOLDEN = 'golden.yearwego.backup.zip';
-export const GOLDEN_NO_MILESTONES = 'golden-no-milestones.yearwego.backup.zip';
-export const GOLDEN_SECOND_PASSPHRASE = 'golden-second-passphrase.yearwego.backup.zip';
-/** Its database comes from the app up to 1.0.0 (13), when each sealed value's nonce sat in a column
- *  of its own. Its seal was redone in chunks on 2026-12-03 (spec §5.2), around the same inner zip. */
-export const GOLDEN_SEPARATE_NONCES = 'golden-separate-nonces.yearwego.backup.zip';
+/** It still holds a monthly session from before 2026-10-29, which no migration removed (spec §10.5). */
+export const GOLDEN_COMPASS = 'golden-compass.yearwego.backup.zip';
 export const GOLDEN_COUNTS = 'golden-counts.yearwego.backup.zip';
 /** From 2026-12-03: a journey's photo and a milestone's own (spec §8.3). */
 export const GOLDEN_PHOTOS = 'golden-photos.yearwego.backup.zip';
@@ -121,6 +118,22 @@ export async function resealWith(
   const inner = await innerFiles(archive);
   change(inner);
   return withSealed(name, sealStream(zipSync(inner), archiveKey(archive), archive.header.salt));
+}
+
+/** Rebuilds the backup `name` with its database changed by `change`'s SQL. */
+export async function withDatabase(
+  name: string,
+  archive: UnsealedArchive,
+  change: (run: (sql: string) => void) => void,
+): Promise<ArchiveFile> {
+  const SQL = await loadSql();
+  return resealWith(name, archive, (inner) => {
+    const dbPath = Object.keys(inner).find((path) => path.endsWith('.yearwego.backup.db'))!;
+    const db = new SQL.Database(inner[dbPath]);
+    change((sql) => db.run(sql));
+    inner[dbPath] = db.export();
+    db.close();
+  });
 }
 
 export async function exported(backup: OpenedBackup): Promise<Record<string, Uint8Array>> {

@@ -10,81 +10,42 @@ import {
   buildMarkdown,
   type ExportSource,
 } from "../src/core/export";
-import {
-  fixture,
-  GOLDEN,
-  GOLDEN_SEPARATE_NONCES,
-  loadSql,
-  resealWith,
-} from "./helpers";
+import { fixture, GOLDEN, loadSql, withDatabase } from "./helpers";
 
 const PASSPHRASE = "test";
 
-/** A golden backup (by default the one from builds 12 and 13: separate nonce columns, before
- *  journeys reached it) with its database changed, sealed the way the app seals it. */
-async function withDatabase(
-  archive: UnsealedArchive,
-  change: (run: (sql: string) => void) => void,
-  base = GOLDEN_SEPARATE_NONCES,
-) {
-  const SQL = await loadSql();
-  return resealWith(base, archive, (inner) => {
-    const dbPath = Object.keys(inner).find((path) =>
-      path.endsWith(".yearwego.backup.db"),
-    )!;
-    const db = new SQL.Database(inner[dbPath]);
-    change((sql) => db.run(sql));
-    inner[dbPath] = db.export();
-    db.close();
-  });
-}
-
-// The tables and columns the app’s 2026-11-20 journeys migration adds.
-const JOURNEYS_SCHEMA = [
-  "ALTER TABLE milestones ADD COLUMN focused_at integer",
-  "ALTER TABLE milestones ADD COLUMN target_date integer",
-  `CREATE TABLE journeys (id text PRIMARY KEY, created_at integer, updated_at integer, name text NOT NULL,
-     why_recording_id text, cover_scene text, set_aside_at integer, set_aside_recording_id text)`,
-  `CREATE TABLE journey_milestones (journey_id text NOT NULL, milestone_id text NOT NULL,
-     created_at integer)`,
-];
-
-describe("a backup from the journeys build", () => {
+describe("milestones in more than one journey", () => {
   let archive: UnsealedArchive;
 
   beforeAll(async () => {
     await ready();
-    archive = await unsealArchive([fixture(GOLDEN_SEPARATE_NONCES)], PASSPHRASE);
+    archive = await unsealArchive([fixture(GOLDEN)], PASSPHRASE);
   });
 
-  /** Both golden milestones open, each in its own journey, the older one focused last. */
+  /** Both golden milestones open, the half marathon moved to the journey with none, and the 5K
+   *  focused last. */
   const twoJourneys = (run: (sql: string) => void) => {
-    for (const statement of JOURNEYS_SCHEMA) run(statement);
     run("UPDATE milestones SET reached_at = NULL, closed_at = NULL");
-    run(
-      `INSERT INTO journeys (id, name) VALUES ('j-health', 'Health'), ('j-run', 'Running')`,
-    );
-    run(`INSERT INTO journey_milestones (journey_id, milestone_id)
-         SELECT 'j-health', id FROM milestones ORDER BY created_at DESC LIMIT 1`);
-    run(`INSERT INTO journey_milestones (journey_id, milestone_id)
-         SELECT 'j-run', id FROM milestones ORDER BY created_at ASC LIMIT 1`);
-    run(`UPDATE milestones SET focused_at = (SELECT MAX(created_at) FROM milestones) + 1000
+    run(`UPDATE journey_milestones
+         SET journey_id = (SELECT id FROM journeys
+                           WHERE id NOT IN (SELECT journey_id FROM journey_milestones))
+         WHERE milestone_id = (SELECT id FROM milestones ORDER BY created_at DESC LIMIT 1)`);
+    run(`UPDATE milestones
+         SET focused_at = (SELECT MAX(COALESCE(focused_at, created_at)) FROM milestones) + 1000
          WHERE id = (SELECT id FROM milestones ORDER BY created_at ASC LIMIT 1)`);
   };
 
   it("names each milestone’s journey, and puts the focused milestone first", async () => {
     const opened = await openBackup(
-      [await withDatabase(archive, twoJourneys)],
+      [await withDatabase(GOLDEN, archive, twoJourneys)],
       PASSPHRASE,
-      {
-        loadSql,
-      },
+      { loadSql },
     );
     expect(opened.aims.map((aim) => [aim.journeyName, aim.entry.text])).toEqual(
       [
         ["Running", "I want to run a 5K without stopping."],
         [
-          "Health",
+          "Learn to swim 🏊",
           "I want to run a half marathon this spring and cross the finish line.",
         ],
       ],
@@ -94,11 +55,9 @@ describe("a backup from the journeys build", () => {
 
   it("exports each milestone with its journey, the focused one as Now", async () => {
     const opened = await openBackup(
-      [await withDatabase(archive, twoJourneys)],
+      [await withDatabase(GOLDEN, archive, twoJourneys)],
       PASSPHRASE,
-      {
-        loadSql,
-      },
+      { loadSql },
     );
     const source: ExportSource = {
       backupCreatedAt: null,
@@ -110,7 +69,7 @@ describe("a backup from the journeys build", () => {
     };
     const markdown = buildMarkdown(source, new Map());
     expect(markdown).toContain("### Now · Running");
-    expect(markdown).toContain("### Open · Health");
+    expect(markdown).toContain("### Open · Learn to swim 🏊");
     const json = JSON.parse(buildJson(source, new Map()));
     expect(
       json.whereYoureHeaded.map(
@@ -121,32 +80,25 @@ describe("a backup from the journeys build", () => {
       ),
     ).toEqual([
       [true, "Running"],
-      [false, "Health"],
+      [false, "Learn to swim 🏊"],
     ]);
     opened.close();
   });
 
   it("skips a focused milestone whose journey is set aside", async () => {
-    const file = await withDatabase(archive, (run) => {
+    const file = await withDatabase(GOLDEN, archive, (run) => {
       twoJourneys(run);
-      run(`UPDATE journeys SET set_aside_at = 1 WHERE id = 'j-run'`);
+      run(`UPDATE journeys SET set_aside_at = 1
+           WHERE id = (SELECT journey_id FROM journey_milestones
+                       WHERE milestone_id = (SELECT id FROM milestones ORDER BY created_at ASC LIMIT 1))`);
     });
     const opened = await openBackup([file], PASSPHRASE, { loadSql });
-    expect(opened.aims[0]!.journeyName).toBe("Health");
-    opened.close();
-  });
-
-  it("leaves a backup from before journeys as it was", async () => {
-    const opened = await openBackup([fixture(GOLDEN_SEPARATE_NONCES)], PASSPHRASE, { loadSql });
-    expect(opened.aims.map((aim) => aim.journeyName)).toEqual([null, null]);
-    expect(opened.aims[0]!.entry.text).toBe(
-      "I want to run a half marathon this spring and cross the finish line.",
-    );
+    expect(opened.aims[0]!.journeyName).toBe("Learn to swim 🏊");
     opened.close();
   });
 });
 
-describe("a backup made since journey names were sealed", () => {
+describe("a journey’s sealed name", () => {
   let archive: UnsealedArchive;
 
   beforeAll(async () => {
@@ -164,12 +116,9 @@ describe("a backup made since journey names were sealed", () => {
   });
 
   it("shows no name for a sealed name copied onto another journey", async () => {
-    const file = await withDatabase(
-      archive,
-      (run) =>
-        run(`UPDATE journeys SET encrypted_name =
-               (SELECT other.encrypted_name FROM journeys other WHERE other.id <> journeys.id)`),
-      GOLDEN,
+    const file = await withDatabase(GOLDEN, archive, (run) =>
+      run(`UPDATE journeys SET encrypted_name =
+             (SELECT other.encrypted_name FROM journeys other WHERE other.id <> journeys.id)`),
     );
     const opened = await openBackup([file], PASSPHRASE, { loadSql });
     expect(opened.aims.map((aim) => aim.journeyName)).toEqual([null, null]);
@@ -180,12 +129,9 @@ describe("a backup made since journey names were sealed", () => {
   });
 
   it("reads a name the app has not sealed yet as it is", async () => {
-    const file = await withDatabase(
-      archive,
-      (run) =>
-        run(`UPDATE journeys SET encrypted_name = 'Running, not yet sealed'
-             WHERE id IN (SELECT journey_id FROM journey_milestones)`),
-      GOLDEN,
+    const file = await withDatabase(GOLDEN, archive, (run) =>
+      run(`UPDATE journeys SET encrypted_name = 'Running, not yet sealed'
+           WHERE id IN (SELECT journey_id FROM journey_milestones)`),
     );
     const opened = await openBackup([file], PASSPHRASE, { loadSql });
     expect(opened.aims[0]!.journeyName).toBe("Running, not yet sealed");

@@ -1,6 +1,6 @@
 import { readCounts, type Count } from './counts';
 import { readPhotos, type Photo, type Photos } from './photos';
-import { aad, open, sealedParts, splitPacked, unpadText } from './crypto';
+import { aad, open, splitPacked, unpadText } from './crypto';
 import { asBytes, asNumber, asString, type BackupDatabase, type Row } from './database';
 import type { KeyRing } from './keys';
 import { checkInQuestionFor, questionFor } from './prompts';
@@ -44,17 +44,23 @@ export type Aim = {
   createdAt: number;
   reachedAt: number | null;
   closedAt: number | null;
-  /** The journey it belongs to, from 2026-11-20; null before journeys. */
+  /** The journey it belongs to; null when it is in none. */
   journeyName: string | null;
-  /** Its counts, from 2026-11-27 (spec §10.6); empty before counts. */
+  /** Its counts (spec §10.6); empty when it has none. */
   counts: Count[];
-  /** Its own photo, else its journey's, from 2026-12-03 (spec §8.3); null for a scene. */
+  /** Its own photo, else its journey's (spec §8.3); null for a scene. */
   photo: Photo | null;
   entry: Entry;
 };
 
 const DAY_FLOWS = new Set(['core', 'compass', 'horizon']);
 const ANSWER_TYPES = new Set(['celebration', 'fail_reason', 'reflection']);
+
+/** The recording and its transcript, for the `sessions s`, `recordings r`, and `transcripts t` of a query. */
+const ENTRY_COLUMNS = `s.flow AS flow, r.id AS recording_id, r.recording_type_id AS recording_type,
+  r.created_at AS recording_created_at, r.src AS src, r.duration_ms AS duration_ms,
+  r.crypto_key_id AS crypto_key_id, r.prompt_key AS prompt_key,
+  t.id AS transcript_id, t.encrypted_text AS encrypted_text`;
 
 function recordingFileName(src: string): string | null {
   const path = src.split('?')[0]?.split('#')[0] ?? src;
@@ -67,49 +73,10 @@ function recordingFileName(src: string): string | null {
   }
 }
 
-function entrySelect(db: BackupDatabase, withTranscripts: boolean): string {
-  const columns = [
-    db.columns('sessions').has('flow') ? "COALESCE(s.flow, 'core') AS flow" : "'core' AS flow",
-    'r.id AS recording_id',
-    'r.recording_type_id AS recording_type',
-    'r.created_at AS recording_created_at',
-    'r.src AS src',
-    db.column('recordings', 'r', 'duration_ms', 'duration_ms'),
-    'r.crypto_key_id AS crypto_key_id',
-    db.column('recordings', 'r', 'prompt_key', 'prompt_key'),
-  ];
-  if (withTranscripts) {
-    columns.push(
-      't.id AS transcript_id',
-      't.encrypted_text AS encrypted_text',
-      db.column('transcripts', 't', 'text_nonce', 'text_nonce'),
-    );
-  } else {
-    columns.push('NULL AS transcript_id', 'NULL AS encrypted_text', 'NULL AS text_nonce');
-  }
-  return columns.join(', ');
-}
-
-/** A journey's name, plain before 2026-11-27 and sealed since (spec §8.2, §10.5). */
-function journeySelect(db: BackupDatabase): string | null {
-  const columns = db.columns('journeys');
-  if (!db.columns('journey_milestones').has('milestone_id')) return null;
-  if (columns.has('encrypted_name')) {
-    return `NULL AS journey_name, j.id AS journey_id, j.crypto_key_id AS journey_key_id,
-            j.encrypted_name AS encrypted_journey_name, j.set_aside_at AS set_aside_at`;
-  }
-  if (columns.has('name')) {
-    return `j.name AS journey_name, NULL AS journey_id, NULL AS journey_key_id,
-            NULL AS encrypted_journey_name, j.set_aside_at AS set_aside_at`;
-  }
-  return null;
-}
-
 export class LogbookBuilder {
   private readonly db: BackupDatabase;
   private readonly keys: KeyRing;
   private readonly entries: ZipEntries;
-  private readonly withTranscripts: boolean;
   readonly photos: Photos;
 
   constructor(
@@ -121,12 +88,7 @@ export class LogbookBuilder {
     this.db = db;
     this.keys = keys;
     this.entries = innerEntries;
-    this.withTranscripts = db.hasTable('transcripts');
     this.photos = readPhotos(db, keys, photoFiles);
-  }
-
-  private transcriptJoin(): string {
-    return this.withTranscripts ? 'LEFT JOIN transcripts t ON t.recording_id = r.id' : '';
   }
 
   private entryFrom(row: Row, kind: EntryKind): Entry {
@@ -143,10 +105,12 @@ export class LogbookBuilder {
     const transcriptId = asString(row.transcript_id);
     const encryptedText = asBytes(row.encrypted_text);
     if (transcriptId && encryptedText) {
-      const sealed = sealedParts(encryptedText, asBytes(row.text_nonce));
+      const split = splitPacked(encryptedText);
       const key = this.keys.dataKey(cryptoKeyId);
       const plaintext =
-        key && sealed ? open(key, sealed.nonce, sealed.ciphertext, aad.transcript(transcriptId)) : null;
+        key && split.ok
+          ? open(key, split.parts.nonce, split.parts.ciphertext, aad.transcript(transcriptId))
+          : null;
       if (plaintext) {
         text = new TextDecoder().decode(plaintext);
         textProblem = null;
@@ -172,16 +136,13 @@ export class LogbookBuilder {
   }
 
   days(): Day[] {
-    const sessionColumns = this.db.columns('sessions');
-    const optional = (column: string) =>
-      sessionColumns.has(column) ? `s.${column} AS ${column}` : `NULL AS ${column}`;
     const rows = this.db.all(
       `SELECT s.id AS session_id, s.created_at AS session_created_at, s.status_id AS session_status,
-              ${optional('check_at')}, ${optional('did_goal')}, ${entrySelect(this.db, this.withTranscripts)}
+              s.check_at AS check_at, s.did_goal AS did_goal, ${ENTRY_COLUMNS}
        FROM sessions s
        JOIN recordings r ON r.session_id = s.id AND r.status_id = 'done'
          AND r.recording_type_id IN ('goal', 'celebration', 'fail_reason', 'reflection')
-       ${this.transcriptJoin()}
+       LEFT JOIN transcripts t ON t.recording_id = r.id
        WHERE s.status_id != 'pending'
        ORDER BY s.created_at DESC, s.id DESC, r.created_at DESC`,
     );
@@ -215,20 +176,11 @@ export class LogbookBuilder {
     return days;
   }
 
-  aims(): Aim[] {
-    const milestoneColumns = this.db.columns('milestones');
-    const hasCurrentMilestones =
-      milestoneColumns.has('recording_id') &&
-      milestoneColumns.has('closed_at') &&
-      !milestoneColumns.has('session_id');
-    return hasCurrentMilestones ? this.aimsFromMilestones() : this.aimsFromSessions();
-  }
-
-  /** Text in the sealed column was never sealed and reads as it is. Null when it won't open. */
+  /** Text in the sealed column was never sealed and reads as it is (spec §8.2). Null when it won't open. */
   private journeyNameFrom(row: Row): string | null {
-    const plain = row.journey_name ?? row.encrypted_journey_name;
-    if (typeof plain === 'string') return plain;
-    const blob = asBytes(row.encrypted_journey_name);
+    const value = row.encrypted_journey_name;
+    if (typeof value === 'string') return value;
+    const blob = asBytes(value);
     const journeyId = asString(row.journey_id);
     const keyId = asString(row.journey_key_id);
     if (!blob || !journeyId || !keyId) return null;
@@ -239,24 +191,19 @@ export class LogbookBuilder {
     return padded ? unpadText(padded) : null;
   }
 
-  private aimsFromMilestones(): Aim[] {
-    const journeyColumns = journeySelect(this.db);
-    const hasJourneys = journeyColumns !== null;
-    const journeyJoin = hasJourneys
-      ? `LEFT JOIN journey_milestones jm ON jm.milestone_id = m.id
-         LEFT JOIN journeys j ON j.id = jm.journey_id`
-      : '';
+  aims(): Aim[] {
     const rows = this.db.all(
       `SELECT m.id AS milestone_id, m.created_at AS milestone_created_at, m.reached_at AS reached_at,
-              m.closed_at AS closed_at, ${this.db.column('milestones', 'm', 'focused_at', 'focused_at')},
-              ${journeyColumns ?? 'NULL AS set_aside_at'},
-              ${hasJourneys ? 'jm.journey_id AS owner_journey_id' : 'NULL AS owner_journey_id'},
-              ${entrySelect(this.db, this.withTranscripts)}
+              m.closed_at AS closed_at, m.focused_at AS focused_at,
+              j.id AS journey_id, j.crypto_key_id AS journey_key_id,
+              j.encrypted_name AS encrypted_journey_name, j.set_aside_at AS set_aside_at,
+              ${ENTRY_COLUMNS}
        FROM milestones m
        JOIN recordings r ON r.id = m.recording_id
        JOIN sessions s ON s.id = r.session_id
-       ${journeyJoin}
-       ${this.transcriptJoin()}
+       LEFT JOIN journey_milestones jm ON jm.milestone_id = m.id
+       LEFT JOIN journeys j ON j.id = jm.journey_id
+       LEFT JOIN transcripts t ON t.recording_id = r.id
        ORDER BY m.created_at DESC, m.id DESC`,
     );
     const counts = readCounts(
@@ -277,58 +224,19 @@ export class LogbookBuilder {
       counts: counts.get(asString(row.milestone_id) ?? '') ?? [],
       photo:
         this.photos.milestones.get(asString(row.milestone_id) ?? '') ??
-        this.photos.journeys.get(asString(row.owner_journey_id) ?? '') ??
+        this.photos.journeys.get(asString(row.journey_id) ?? '') ??
         null,
       focusedAt: asNumber(row.focused_at),
       setAside: asNumber(row.set_aside_at) !== null,
       entry: this.entryFrom(row, 'aim'),
     }));
-    if (!hasJourneys) return aims.map(({ focusedAt: _f, setAside: _s, ...aim }) => aim);
-    // From 2026-11-20 many are open; the current one is the unreached milestone focused last.
+    // Many are open at once; the current one is the unreached milestone focused last (spec §10.3).
     const open = aims.filter((aim) => aim.reachedAt === null && !aim.setAside);
     const current = [...open].sort(
       (a, b) => (b.focusedAt ?? b.createdAt) - (a.focusedAt ?? a.createdAt),
     )[0];
     const ordered = current ? [current, ...aims.filter((aim) => aim !== current)] : aims;
     return ordered.map(({ focusedAt: _f, setAside: _s, ...aim }) => aim);
-  }
-
-  /** Before the milestones table: the same rule the 2026-10-29 backfill migration used. */
-  private aimsFromSessions(): Aim[] {
-    const sessionColumns = this.db.columns('sessions');
-    if (!sessionColumns.has('flow')) return [];
-    const optional = (column: string) =>
-      sessionColumns.has(column) ? `s.${column} AS ${column}` : `NULL AS ${column}`;
-    const rows = this.db.all(
-      `SELECT s.id AS session_id, ${optional('did_goal')}, ${optional('confirmed_at')},
-              ${entrySelect(this.db, this.withTranscripts)}
-       FROM sessions s
-       JOIN recordings r ON r.session_id = s.id AND r.status_id = 'done' AND r.recording_type_id = 'goal'
-       ${this.transcriptJoin()}
-       WHERE s.flow = 'aim' AND s.status_id = 'done'
-       ORDER BY r.created_at DESC, r.id DESC`,
-    );
-
-    const aims: Aim[] = [];
-    const seen = new Set<string>();
-    for (const row of rows) {
-      const sessionId = asString(row.session_id) ?? '';
-      if (seen.has(sessionId)) continue;
-      seen.add(sessionId);
-      const entry = this.entryFrom(row, 'aim');
-      const newer = aims[aims.length - 1];
-      aims.push({
-        id: sessionId,
-        createdAt: entry.createdAt,
-        reachedAt: asNumber(row.did_goal) === 1 ? asNumber(row.confirmed_at) : null,
-        closedAt: newer ? newer.createdAt : null,
-        journeyName: null,
-        counts: [],
-        photo: null,
-        entry,
-      });
-    }
-    return aims;
   }
 }
 

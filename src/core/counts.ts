@@ -1,4 +1,4 @@
-import { aad, open, sealedParts, unpadText, wipe } from './crypto';
+import { aad, open, splitPacked, unpadText, wipe } from './crypto';
 import { asBytes, asNumber, asString, type BackupDatabase } from './database';
 import type { KeyRing } from './keys';
 
@@ -46,11 +46,10 @@ function localDay(ms: number): string {
 }
 
 function openText(key: Uint8Array | null, packed: Uint8Array | null, aadText: string): string | null {
-  if (!key) return null;
-  // Counts arrived after nonce packing, so their values are always packed.
-  const parts = sealedParts(packed, null);
-  if (!parts) return null;
-  const padded = open(key, parts.nonce, parts.ciphertext, aadText);
+  if (!key || !packed) return null;
+  const split = splitPacked(packed);
+  if (!split.ok) return null;
+  const padded = open(key, split.parts.nonce, split.parts.ciphertext, aadText);
   if (!padded) return null;
   const text = unpadText(padded);
   wipe(padded);
@@ -64,7 +63,7 @@ function openNumber(key: Uint8Array | null, packed: Uint8Array | null, aadText: 
   return Number.isFinite(value) ? value : null;
 }
 
-/** Every milestone's counts, by milestone id. Empty for an archive from before counts. */
+/** Every milestone's counts, by milestone id. */
 export function readCounts(
   db: BackupDatabase,
   keys: KeyRing,
@@ -72,9 +71,6 @@ export function readCounts(
   now = Date.now(),
 ): Map<string, Count[]> {
   const result = new Map<string, Count[]>();
-  if (!db.hasTable('measures') || !db.hasTable('milestone_measures') || !db.hasTable('measure_entries')) {
-    return result;
-  }
   const entriesByMeasure = new Map<string, { day: string; createdAt: number; value: number | null; fromCheckIn: boolean }[]>();
   const keyOf = new Map<string, string>();
   for (const row of db.all('SELECT id, crypto_key_id FROM measures')) {

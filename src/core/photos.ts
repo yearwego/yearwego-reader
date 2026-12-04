@@ -23,14 +23,13 @@ export type Photos = {
 
 const unit = (value: number | null) => (value === null ? 0.5 : Math.min(1, Math.max(0, value)));
 
-/** Archives from 2026-12-03 (spec §8.3): each photo is one `YWG1` file under its own key. */
+/** Each photo is one `YWG1` file under its own key (spec §8.3). */
 export function readPhotos(
   db: BackupDatabase,
   keys: KeyRing,
   photoFiles: ReadonlyMap<string, Uint8Array>,
 ): Photos {
   const photos: Photos = { journeys: new Map(), milestones: new Map() };
-  if (!db.hasTable('photos')) return photos;
   for (const row of db.all(
     `SELECT id, created_at, journey_id, milestone_id, crypto_key_id, src, width, height,
             focus_x, focus_y
