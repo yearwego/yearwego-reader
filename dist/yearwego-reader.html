@@ -7149,6 +7149,36 @@ function countLine(count) {
 	if (count.goal !== null) parts.push(`goal ${countValue(count, count.goal)}`);
 	return parts.join(" · ");
 }
+// src/core/prompts.ts
+var CHECK_IN_QUESTION = "Did you do it?";
+var QUESTION_BY_KEY = {
+	"aim.want": "I want…",
+	"core.setGoal": "Today, I’ll…",
+	"core.setGoal.smallestStep": "My smallest step today is…",
+	"core.checkIn.celebrate": "What are you proud of?",
+	"core.checkIn.celebrate.how": "How did you do it?",
+	"core.checkIn.celebrate.glad": "What are you glad you did?",
+	"core.checkIn.celebrate.learned": "What did you learn?",
+	"core.checkIn.celebrate.open": "How did it go?",
+	"core.checkIn.learn": "What got in the way?",
+	"journey.why": "Why does it matter to you?",
+	"journey.setAside": "Why are you setting it aside?",
+	"week.stoodOut": "What stood out this week?",
+	"week.hardest": "What feels hardest to start?"
+};
+function fallbackKey(flow, recordingType) {
+	if (flow === "aim") return recordingType === "goal" ? "aim.want" : null;
+	if (flow !== "core") return null;
+	if (recordingType === "goal") return "core.setGoal";
+	if (recordingType === "celebration") return "core.checkIn.celebrate";
+	if (recordingType === "fail_reason") return "core.checkIn.learn";
+	return null;
+}
+function questionFor(promptKey, flow, recordingType) {
+	if (promptKey && QUESTION_BY_KEY[promptKey]) return QUESTION_BY_KEY[promptKey];
+	const key = fallbackKey(flow, recordingType);
+	return key ? QUESTION_BY_KEY[key] ?? null : null;
+}
 // src/core/export.ts
 var OUTCOME_WORDS = {
 	"did-it": "Did it",
@@ -7318,7 +7348,7 @@ function buildMarkdown(source, written) {
 	for (const day of source.days) {
 		out.push(`### ${longDate(day.createdAt)}`, "");
 		if (day.intention) out.push(entryMarkdown(day.intention, written.get(day.intention.recordingId) ?? null), "");
-		if (day.checkInQuestion) out.push(`**${day.checkInQuestion}** ${outcomeWords(day.outcome)}`, "");
+		out.push(`**${CHECK_IN_QUESTION}** ${outcomeWords(day.outcome)}`, "");
 		if (day.answer) out.push(entryMarkdown(day.answer, written.get(day.answer.recordingId) ?? null), "");
 	}
 	if (source.problems.length > 0) {
@@ -7383,9 +7413,9 @@ function buildJson(source, written) {
 			date: localDate(day.createdAt),
 			startedAt: iso(day.createdAt),
 			checkInDueAt: iso(day.checkAt),
-			kind: day.flow === "core" ? "day" : day.flow,
-			checkInQuestion: day.checkInQuestion,
-			outcome: day.checkInQuestion ? day.outcome : null,
+			kind: "day",
+			checkInQuestion: CHECK_IN_QUESTION,
+			outcome: day.outcome,
 			intention: entryJson(day.intention, written),
 			answer: entryJson(day.answer, written)
 		})),
@@ -7545,64 +7575,7 @@ function coverPhotoPosition(photo, boxAspect) {
 		y: percent(photo.focusY, boxAspect / photoAspect)
 	};
 }
-// src/core/prompts.ts
-var QUESTION_BY_KEY = {
-	"aim.want": "I want…",
-	"core.setGoal": "Today, I’ll…",
-	"core.setGoal.smallestStep": "My smallest step today is…",
-	"core.checkIn.celebrate": "What are you proud of?",
-	"core.checkIn.celebrate.how": "How did you do it?",
-	"core.checkIn.celebrate.glad": "What are you glad you did?",
-	"core.checkIn.celebrate.learned": "What did you learn?",
-	"core.checkIn.celebrate.open": "How did it go?",
-	"core.checkIn.learn": "What got in the way?",
-	"compass.setGoal": "What matters to you in the next 30 days?",
-	"compass.refine": "What matters most for the next 30 days?",
-	"compass.checkIn.celebrate": "What moved you closer? Call out your wins.",
-	"compass.checkIn.learn": "What got in the way, and what will you change?",
-	"horizon.setGoal": "What matters to you in the year ahead?",
-	"horizon.reInvite": "A new year. What matters to you now?",
-	"horizon.reflect": "What still matters to you, what fell away, and why?",
-	"journey.why": "Why does it matter to you?",
-	"journey.setAside": "Why are you setting it aside?",
-	"week.stoodOut": "What stood out about your week?",
-	"week.hardest": "What feels hardest to start?"
-};
-function fallbackKey(flow, recordingType) {
-	if (flow === "aim") return recordingType === "goal" ? "aim.want" : null;
-	if (flow === "core" || flow === "compass") {
-		if (recordingType === "goal") return `${flow}.setGoal`;
-		if (recordingType === "celebration") return `${flow}.checkIn.celebrate`;
-		if (recordingType === "fail_reason") return `${flow}.checkIn.learn`;
-		return null;
-	}
-	if (flow === "horizon") {
-		if (recordingType === "goal") return "horizon.setGoal";
-		if (recordingType === "reflection") return "horizon.reflect";
-	}
-	return null;
-}
-function questionFor(promptKey, flow, recordingType) {
-	if (promptKey && QUESTION_BY_KEY[promptKey]) return QUESTION_BY_KEY[promptKey];
-	const key = fallbackKey(flow, recordingType);
-	return key ? QUESTION_BY_KEY[key] ?? null : null;
-}
-function checkInQuestionFor(flow) {
-	if (flow === "core") return "Did you do it?";
-	if (flow === "compass") return "Are you closer to what matters to you?";
-	return null;
-}
 // src/core/logbook.ts
-var DAY_FLOWS = /* @__PURE__ */ new Set([
-	"core",
-	"compass",
-	"horizon"
-]);
-var ANSWER_TYPES = /* @__PURE__ */ new Set([
-	"celebration",
-	"fail_reason",
-	"reflection"
-]);
 /** The recording and its transcript, for the `sessions s`, `recordings r`, and `transcripts t` of a query. */
 var ENTRY_COLUMNS = `s.flow AS flow, r.id AS recording_id, r.recording_type_id AS recording_type,
   r.created_at AS recording_created_at, r.src AS src, r.duration_ms AS duration_ms,
@@ -7669,32 +7642,27 @@ var LogbookBuilder = class {
               s.check_at AS check_at, s.did_goal AS did_goal, ${ENTRY_COLUMNS}
        FROM sessions s
        JOIN recordings r ON r.session_id = s.id AND r.status_id = 'done'
-         AND r.recording_type_id IN ('goal', 'celebration', 'fail_reason', 'reflection')
+         AND r.recording_type_id IN ('goal', 'celebration', 'fail_reason')
        LEFT JOIN transcripts t ON t.recording_id = r.id
-       WHERE s.status_id != 'pending'
+       WHERE s.flow = 'core' AND s.status_id != 'pending'
        ORDER BY s.created_at DESC, s.id DESC, r.created_at DESC`);
 		const days = [];
 		let current = null;
 		for (const row of rows) {
-			const flow = asString(row.flow) ?? "core";
-			if (!DAY_FLOWS.has(flow)) continue;
 			const sessionId = asString(row.session_id) ?? "";
 			if (!current || current.sessionId !== sessionId) {
 				current = {
 					sessionId,
-					flow,
 					createdAt: asNumber(row.session_created_at) ?? 0,
 					checkAt: asNumber(row.check_at),
 					outcome: outcomeFor(asNumber(row.did_goal), asString(row.session_status)),
-					checkInQuestion: checkInQuestionFor(flow),
 					intention: null,
 					answer: null
 				};
 				days.push(current);
 			}
-			const recordingType = asString(row.recording_type) ?? "";
-			if (recordingType === "goal") current.intention ??= this.entryFrom(row, "intention");
-			else if (ANSWER_TYPES.has(recordingType)) current.answer ??= this.entryFrom(row, "answer");
+			if (asString(row.recording_type) === "goal") current.intention ??= this.entryFrom(row, "intention");
+			else current.answer ??= this.entryFrom(row, "answer");
 		}
 		return days;
 	}
@@ -10972,7 +10940,7 @@ function dayCard(backup, day) {
 		}));
 	}
 	if (answered) {
-		const outcome = h("span", { class: "visually-hidden" }, `${day.checkInQuestion ?? "Did you do it?"} ${outcomeWords(day.outcome)}. `);
+		const outcome = h("span", { class: "visually-hidden" }, `${CHECK_IN_QUESTION} ${outcomeWords(day.outcome)}. `);
 		const caption = day.answer ? h("p", { class: "caption" }, outcome, `${followUpCaption(day.answer)} · ${timeOfDay(day.answer.createdAt)}`) : h("p", { class: "caption" }, outcome, outcomeWords(day.outcome));
 		rows.push(railRow(h("span", { class: "node-glyph" }, icon(day.outcome === "did-it" ? "check" : "sprout")), h("div", { class: "entry-card" }, caption, day.answer ? wordsFor(day.answer) : null, day.answer ? playerFor(backup, day.answer, `answer, ${date}`) : null), {
 			prev: day.intention !== null,

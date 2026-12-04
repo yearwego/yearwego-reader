@@ -1,4 +1,6 @@
-// The questions, from the app’s features/loops/content/prompts.ts (spec §10.4, 2026-11-26).
+// The questions, from the app’s features/loops/content/prompts.ts (spec §10.4, 2026-12-04).
+
+export const CHECK_IN_QUESTION = 'Did you do it?';
 
 const QUESTION_BY_KEY: Record<string, string> = {
   'aim.want': 'I want…',
@@ -10,31 +12,18 @@ const QUESTION_BY_KEY: Record<string, string> = {
   'core.checkIn.celebrate.learned': 'What did you learn?',
   'core.checkIn.celebrate.open': 'How did it go?',
   'core.checkIn.learn': 'What got in the way?',
-  'compass.setGoal': 'What matters to you in the next 30 days?',
-  'compass.refine': 'What matters most for the next 30 days?',
-  'compass.checkIn.celebrate': 'What moved you closer? Call out your wins.',
-  'compass.checkIn.learn': 'What got in the way, and what will you change?',
-  'horizon.setGoal': 'What matters to you in the year ahead?',
-  'horizon.reInvite': 'A new year. What matters to you now?',
-  'horizon.reflect': 'What still matters to you, what fell away, and why?',
   'journey.why': 'Why does it matter to you?',
   'journey.setAside': 'Why are you setting it aside?',
-  'week.stoodOut': 'What stood out about your week?',
+  'week.stoodOut': 'What stood out this week?',
   'week.hardest': 'What feels hardest to start?',
 };
 
 function fallbackKey(flow: string, recordingType: string): string | null {
   if (flow === 'aim') return recordingType === 'goal' ? 'aim.want' : null;
-  if (flow === 'core' || flow === 'compass') {
-    if (recordingType === 'goal') return `${flow}.setGoal`;
-    if (recordingType === 'celebration') return `${flow}.checkIn.celebrate`;
-    if (recordingType === 'fail_reason') return `${flow}.checkIn.learn`;
-    return null;
-  }
-  if (flow === 'horizon') {
-    if (recordingType === 'goal') return 'horizon.setGoal';
-    if (recordingType === 'reflection') return 'horizon.reflect';
-  }
+  if (flow !== 'core') return null;
+  if (recordingType === 'goal') return 'core.setGoal';
+  if (recordingType === 'celebration') return 'core.checkIn.celebrate';
+  if (recordingType === 'fail_reason') return 'core.checkIn.learn';
   return null;
 }
 
@@ -46,10 +35,4 @@ export function questionFor(
   if (promptKey && QUESTION_BY_KEY[promptKey]) return QUESTION_BY_KEY[promptKey];
   const key = fallbackKey(flow, recordingType);
   return key ? (QUESTION_BY_KEY[key] ?? null) : null;
-}
-
-export function checkInQuestionFor(flow: string): string | null {
-  if (flow === 'core') return 'Did you do it?';
-  if (flow === 'compass') return 'Are you closer to what matters to you?';
-  return null;
 }

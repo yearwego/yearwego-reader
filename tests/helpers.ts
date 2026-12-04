@@ -32,8 +32,6 @@ export function vectors() {
 }
 
 export const GOLDEN = 'golden.yearwego.backup.zip';
-/** It still holds a monthly session from before 2026-10-29, which no migration removed (spec §10.5). */
-export const GOLDEN_COMPASS = 'golden-compass.yearwego.backup.zip';
 export const GOLDEN_COUNTS = 'golden-counts.yearwego.backup.zip';
 /** From 2026-12-03: a journey's photo and a milestone's own (spec §8.3). */
 export const GOLDEN_PHOTOS = 'golden-photos.yearwego.backup.zip';

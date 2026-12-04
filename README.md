@@ -24,7 +24,7 @@ If something unzipped your backup into two files (`….yearwego.header.json` and
 
 The SHA-256 of `dist/yearwego-reader.html` for this version is:
 
-<!-- sha256 -->`48c6e65b0be18a2d8a2432b738b858bd8f9a38348fa2c3a2bc62a6c6d21fe58f`<!-- /sha256 -->
+<!-- sha256 -->`942d30d2fd4f034bef2f5e0633475b78fdd206e7ebaad805f34a31731009099b`<!-- /sha256 -->
 
 On a Mac or Linux: `shasum -a 256 yearwego-reader.html`. On Windows: `certutil -hashfile yearwego-reader.html SHA256`.
 
@@ -78,7 +78,7 @@ npm run verify -- dist/yearwego-reader.html   # checks a built page; add --rebui
 - `src/core/` is the reader itself and `src/ui/` the one page (see **How to audit**).
 - `scripts/` builds the page: license notices, the WebAssembly table, and `verify`.
 - `tests/` runs the core in Node against `spec/vectors.json` and the archives in `fixtures/`.
-- `fixtures/` holds golden archives made by the app’s own backup code with made-up entries and the passphrase `TEST`. They contain no one’s real data. `golden-compass` also holds a monthly session from before October 29, 2026, which a backup can still carry (spec §10.5).
+- `fixtures/` holds golden archives made by the app’s own backup code with made-up entries and the passphrase `TEST`. They contain no one’s real data.
 - `netlify.toml` publishes the committed `dist/` to reader.yearwego.com as is, with no build on Netlify. To update the live page, rebuild and commit `dist/`.
 - Every pull request runs the type check, the tests, and `verify --rebuild` on a clean checkout (`.github/workflows/ci.yml`), so a committed page that a fresh build doesn’t reproduce fails the check.
 

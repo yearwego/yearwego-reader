@@ -12,7 +12,7 @@ describe('questions (spec §10.4)', () => {
   it('names a journey’s why, its set-aside reason, and the weekly look', () => {
     expect(questionFor('journey.why', 'aim', 'why')).toBe('Why does it matter to you?');
     expect(questionFor('journey.setAside', 'aim', 'set_aside')).toBe('Why are you setting it aside?');
-    expect(questionFor('week.stoodOut', 'week', 'reflection')).toBe('What stood out about your week?');
+    expect(questionFor('week.stoodOut', 'week', 'reflection')).toBe('What stood out this week?');
     expect(questionFor('week.hardest', 'week', 'hardest_part')).toBe('What feels hardest to start?');
   });
 

@@ -1,4 +1,5 @@
 import {
+  CHECK_IN_QUESTION,
   countLine,
   coverPhotoPosition,
   localDate,
@@ -638,7 +639,7 @@ function dayCard(backup: OpenedBackup, day: Day): HTMLElement {
   }
 
   if (answered) {
-    const outcome = h('span', { class: 'visually-hidden' }, `${day.checkInQuestion ?? 'Did you do it?'} ${outcomeWords(day.outcome)}. `);
+    const outcome = h('span', { class: 'visually-hidden' }, `${CHECK_IN_QUESTION} ${outcomeWords(day.outcome)}. `);
     const caption = day.answer
       ? h('p', { class: 'caption' }, outcome, `${followUpCaption(day.answer)} · ${timeOfDay(day.answer.createdAt)}`)
       : h('p', { class: 'caption' }, outcome, outcomeWords(day.outcome));
