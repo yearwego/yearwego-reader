@@ -1,4 +1,4 @@
-import { aad, open, toHex } from './crypto';
+import { aad, chunkNonce, open, toHex } from './crypto';
 
 const YWGA_MAGIC = [0x59, 0x57, 0x47, 0x41];
 const YWG1_MAGIC = [0x59, 0x57, 0x47, 0x31];
@@ -35,13 +35,6 @@ function concat(parts: Uint8Array[]): Uint8Array {
     offset += part.length;
   }
   return out;
-}
-
-function chunkNonce(fileNonce: Uint8Array, index: number): Uint8Array {
-  const nonce = new Uint8Array(24);
-  nonce.set(fileNonce, 0);
-  new DataView(nonce.buffer).setBigUint64(FILE_NONCE_BYTES, BigInt(index), true);
-  return nonce;
 }
 
 function countAdtsFrames(audio: Uint8Array): number | null {

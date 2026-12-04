@@ -6,6 +6,7 @@ import { buildExport } from './export';
 import { KeyRing, unlockRootKey } from './keys';
 import { LogbookBuilder, type Aim, type Day, type Entry } from './logbook';
 import type { IntegrityReport } from './manifest';
+import { readEntryOrNull, type ZipEntries } from './zip';
 
 export { decryptChunkedRecording, decryptRecordingFile } from './audio';
 export type { AudioResult, DecryptedAudio } from './audio';
@@ -33,10 +34,23 @@ export type OpenedBackup = {
   integrity: IntegrityReport;
   aims: Aim[];
   days: Day[];
-  decryptAudio: (entry: Entry) => AudioResult;
-  exportAll: () => Uint8Array;
+  /** Reads the recording from the backup only now, so nothing waits in memory unplayed. */
+  decryptAudio: (entry: Entry) => Promise<AudioResult>;
+  /** The zip to download, written a file at a time into a Blob. */
+  exportAll: () => Promise<Blob>;
   close: () => void;
 };
+
+/** Photos are few and small, and the Logbook shows them all, so they're read up front. */
+async function readPhotoFiles(entries: ZipEntries): Promise<Map<string, Uint8Array>> {
+  const files = new Map<string, Uint8Array>();
+  for (const [path, entry] of entries) {
+    if (!path.startsWith('photos/')) continue;
+    const bytes = await readEntryOrNull(entry);
+    if (bytes) files.set(path, bytes);
+  }
+  return files;
+}
 
 /** Second step: open the database and unlock the words. `passphrase` defaults to the one that
  *  opened the archive; pass an earlier one when this throws `earlier-passphrase-needed`. */
@@ -53,8 +67,10 @@ export async function unlockBackup(
     archive.manifest?.database?.filename ??
     [...archive.entries.keys()].find((path) => path.endsWith('.yearwego.backup.db')) ??
     null;
-  const databaseBytes = databasePath ? archive.entries.get(databasePath) : undefined;
-  if (!databaseBytes) throw new ReaderError('damaged', 'The backup has no database.');
+  const databaseEntry = databasePath ? archive.entries.get(databasePath) : undefined;
+  if (!databaseEntry) throw new ReaderError('damaged', 'The backup has no database.');
+  const databaseBytes = await readEntryOrNull(databaseEntry);
+  if (!databaseBytes) throw new ReaderError('damaged', 'The backup’s database can’t be read.');
   const db = await BackupDatabase.open(loadSql, databaseBytes);
 
   await onProgress('unlocking-words');
@@ -68,13 +84,14 @@ export async function unlockBackup(
 
   await onProgress('reading-words');
   const keys = new KeyRing(db, rootKey);
-  const builder = new LogbookBuilder(db, keys, archive.entries);
+  const builder = new LogbookBuilder(db, keys, archive.entries, await readPhotoFiles(archive.entries));
   const aims = builder.aims();
   const days = builder.days();
 
-  const decryptAudio = (entry: Entry): AudioResult => {
+  const decryptAudio = async (entry: Entry): Promise<AudioResult> => {
     if (!entry.audioPath) return { ok: false, reason: 'not-ours' };
-    const bytes = archive.entries.get(entry.audioPath);
+    const file = archive.entries.get(entry.audioPath);
+    const bytes = file ? await readEntryOrNull(file) : null;
     const key = keys.dataKey(entry.cryptoKeyId);
     if (!bytes || !key) return { ok: false, reason: 'damaged' };
     return decryptRecordingFile({
@@ -105,8 +122,8 @@ export async function unlockBackup(
         aims,
         days,
         problems: archive.integrity.problems,
-        decryptAudio: (entry): DecryptedAudio | null => {
-          const result = decryptAudio(entry);
+        decryptAudio: async (entry): Promise<DecryptedAudio | null> => {
+          const result = await decryptAudio(entry);
           return result.ok ? result.audio : null;
         },
       }),

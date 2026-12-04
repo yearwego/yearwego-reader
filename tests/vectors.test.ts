@@ -5,6 +5,7 @@ import { decryptChunkedRecording } from '../src/core/audio';
 import {
   aad,
   checksum,
+  chunkNonce,
   deriveKey,
   hash32,
   open,
@@ -13,6 +14,7 @@ import {
   splitPacked,
   unpadText,
 } from '../src/core/crypto';
+import { SealedStreamOpener } from '../src/core/sealed-stream';
 import { vectors } from './helpers';
 
 const v = vectors();
@@ -32,16 +34,39 @@ describe('known-answer vectors from the app (spec/vectors.json)', () => {
     expect(hex(key)).toBe(v.archive.key_hex);
   });
 
-  it('opens the sealed inner zip', () => {
+  it('builds each chunk’s nonce and AAD for the sealed inner zip', () => {
+    const streamNonce = bytes(v.archive.stream_nonce_hex);
+    expect(v.archive.chunks.map((chunk: { final: boolean }) => chunk.final)).toEqual([false, false, true]);
+    for (const chunk of v.archive.chunks) {
+      expect(hex(chunkNonce(streamNonce, chunk.index))).toBe(chunk.nonce_hex);
+      const chunkAad = aad.archiveChunk({
+        formatVersion: v.backup_format_version,
+        saltBase64: v.archive.salt_base64,
+        streamNonceHex: v.archive.stream_nonce_hex,
+        chunkIndex: chunk.index,
+        isFinal: chunk.final,
+      });
+      expect(chunkAad).toBe(chunk.aad);
+      const framed = bytes(chunk.framed_hex);
+      const plaintext = open(bytes(v.archive.key_hex), bytes(chunk.nonce_hex), framed.subarray(5), chunkAad);
+      expect(plaintext && hex(plaintext)).toBe(chunk.plaintext_hex);
+    }
+  });
+
+  it('opens the sealed inner zip however its bytes arrive', () => {
     const sealed = bytes(v.archive.sealed_hex);
-    expect(aad.archive(v.backup_format_version, v.archive.salt_base64)).toBe(v.archive.aad);
-    const plaintext = open(
-      bytes(v.archive.key_hex),
-      sealed.subarray(5, 29),
-      sealed.subarray(29),
-      v.archive.aad,
-    );
-    expect(plaintext && hex(plaintext)).toBe(v.archive.plaintext_hex);
+    expect(hex(sealed.subarray(0, 21))).toBe(v.archive.header_hex);
+    for (const sliceBytes of [1, 7, sealed.length]) {
+      const plaintexts: Uint8Array[] = [];
+      const opener = new SealedStreamOpener(
+        () => bytes(v.archive.key_hex),
+        { formatVersion: v.backup_format_version, saltBase64: v.archive.salt_base64 },
+        (plaintext) => plaintexts.push(plaintext),
+      );
+      for (let at = 0; at < sealed.length; at += sliceBytes) opener.push(sealed.slice(at, at + sliceBytes));
+      opener.finish();
+      expect(plaintexts.map(hex).join('')).toBe(v.archive.plaintext_hex);
+    }
   });
 
   it('unwraps the root key from the key-backup row with the second key derivation', () => {

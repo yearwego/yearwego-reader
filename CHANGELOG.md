@@ -12,9 +12,10 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 
 ### Changed
 
-- Opens backups from the newest YearWeGo builds, which keep each encrypted value in one piece with what it needs to open. Backups from earlier builds open as before.
+- Opens backups from the newest YearWeGo builds, which encrypt the backup a piece at a time and keep each encrypted value in one piece with what it needs to open.
+- Backups made with YearWeGo test builds up to 1.0.0 (20) no longer open. Make a new backup in the app.
 
-- Shows each journey’s name in backups from the newest YearWeGo builds, where every name is encrypted under its journey’s own key. Names in earlier backups show as before.
+- Shows each journey’s name in backups from the newest YearWeGo builds, where every name is encrypted under its journey’s own key.
 
 - Your passphrase opens a backup however you type the gaps between the words: spaces, long dashes, a full stop, or a line break, and with capitals, as the app accepts.
 
@@ -22,6 +23,8 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 
 ### Fixed
 
+- Opens large backups. A year of recordings or more used to stop with “Part of this backup is damaged”.
+- When the computer runs out of memory, the reader says so, instead of calling the backup damaged or the passphrase wrong.
 - Each answer shows the question it answered: after “I did it” in the app, How did you do it?, What are you glad you did?, What did you learn?, or How did it go?, and a journey’s why, its reason for being set aside, and the weekly look’s two questions.
 
 ## 2026-11-12

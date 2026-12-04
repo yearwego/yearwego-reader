@@ -1,4 +1,5 @@
 import sodium from 'libsodium-wrappers-sumo';
+import { isOutOfMemory } from './errors';
 
 export type KdfParams = {
   keyLength: number;
@@ -56,8 +57,8 @@ export const TAG_BYTES = 16;
 
 export type PackedParts = { nonce: Uint8Array; ciphertext: Uint8Array };
 
-/** Splits a `YWG1` blob (spec §5.2): the 5-byte header, the 24-byte nonce, then ciphertext ‖ tag.
- *  The sealed inner zip and, since 2026-11-27, every sealed column use it. */
+/** Splits a `YWG1` blob (spec §2.1): the 5-byte header, the 24-byte nonce, then ciphertext ‖ tag.
+ *  Every sealed column uses it since 2026-11-27, and every photo file. */
 export function splitPacked(
   blob: Uint8Array,
 ): { ok: true; parts: PackedParts } | { ok: false; reason: 'too-short' | 'not-ours' | 'newer' } {
@@ -95,7 +96,8 @@ export function unpadText(padded: Uint8Array): string | null {
   }
 }
 
-/** Null when the tag does not verify: wrong key, wrong place, or damaged bytes. */
+/** Null when the tag does not verify: wrong key, wrong place, or damaged bytes. Running out of
+ *  memory is thrown, so it can't read as a wrong passphrase. */
 export function open(
   key: Uint8Array,
   nonce: Uint8Array,
@@ -104,9 +106,19 @@ export function open(
 ): Uint8Array | null {
   try {
     return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, ciphertext, aad, nonce, key);
-  } catch {
+  } catch (error) {
+    if (isOutOfMemory(error)) throw error;
     return null;
   }
+}
+
+/** A chunk's nonce (spec §5.2, §9.2): the 16-byte file or stream nonce, then the chunk's index as a
+ *  64-bit little-endian number. */
+export function chunkNonce(fileNonce: Uint8Array, index: number): Uint8Array {
+  const nonce = new Uint8Array(24);
+  nonce.set(fileNonce, 0);
+  new DataView(nonce.buffer).setBigUint64(16, BigInt(index), true);
+  return nonce;
 }
 
 export function checksum(bytes: Uint8Array): string {
@@ -137,8 +149,22 @@ export function wipe(bytes: Uint8Array | null | undefined): void {
 }
 
 export const aad = {
-  archive: (formatVersion: number, saltBase64: string) =>
-    `v1|backup.archive|${formatVersion}|${saltBase64}`,
+  archiveChunk: (parts: {
+    formatVersion: number;
+    saltBase64: string;
+    streamNonceHex: string;
+    chunkIndex: number;
+    isFinal: boolean;
+  }) =>
+    [
+      'v1',
+      'backup.archive.chunk',
+      String(parts.formatVersion),
+      parts.saltBase64,
+      parts.streamNonceHex,
+      String(parts.chunkIndex),
+      parts.isFinal ? 'final' : 'more',
+    ].join('|'),
   keyBackup: (cryptoKeyId: string) => `v1|crypto_key_backup|${cryptoKeyId}`,
   dataKey: (cryptoKeyId: string) => `v1|crypto_key.data_encryption_key|${cryptoKeyId}`,
   transcript: (transcriptId: string) => `v1|transcript.text|${transcriptId}`,

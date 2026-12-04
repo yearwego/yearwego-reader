@@ -1,24 +1,22 @@
-import { zipSync, unzipSync } from "fflate";
-import sodium from "libsodium-wrappers-sumo";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   openBackup,
   unsealArchive,
-  type ArchiveFile,
   type UnsealedArchive,
 } from "../src/core";
-import {
-  aad,
-  deriveKey,
-  fromBase64UrlNoPadding,
-  ready,
-} from "../src/core/crypto";
+import { ready } from "../src/core/crypto";
 import {
   buildJson,
   buildMarkdown,
   type ExportSource,
 } from "../src/core/export";
-import { fixture, GOLDEN, GOLDEN_SEPARATE_NONCES, loadSql } from "./helpers";
+import {
+  fixture,
+  GOLDEN,
+  GOLDEN_SEPARATE_NONCES,
+  loadSql,
+  resealWith,
+} from "./helpers";
 
 const PASSPHRASE = "test";
 
@@ -30,39 +28,15 @@ async function withDatabase(
   base = GOLDEN_SEPARATE_NONCES,
 ) {
   const SQL = await loadSql();
-  const inner: Record<string, Uint8Array> = Object.fromEntries(archive.entries);
-  const dbPath = Object.keys(inner).find((path) =>
-    path.endsWith(".yearwego.backup.db"),
-  )!;
-  const db = new SQL.Database(inner[dbPath]);
-  change((sql) => db.run(sql));
-  inner[dbPath] = db.export();
-  db.close();
-
-  const key = deriveKey(
-    PASSPHRASE,
-    fromBase64UrlNoPadding(archive.header.salt),
-    archive.header.kdfParams,
-  );
-  const nonce = sodium.randombytes_buf(24);
-  const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
-    zipSync(inner),
-    aad.archive(1, archive.header.salt),
-    null,
-    nonce,
-    key,
-  );
-  const sealed = new Uint8Array(5 + 24 + ciphertext.length);
-  sealed.set([0x59, 0x57, 0x47, 0x31, 0x01]);
-  sealed.set(nonce, 5);
-  sealed.set(ciphertext, 29);
-  const original = fixture(base);
-  const outer = unzipSync(original.bytes);
-  const sealedName = Object.keys(outer).find((name) =>
-    name.endsWith(".yearwego.data.encrypted"),
-  )!;
-  outer[sealedName] = sealed;
-  return { name: original.name, bytes: zipSync(outer) } satisfies ArchiveFile;
+  return resealWith(base, archive, (inner) => {
+    const dbPath = Object.keys(inner).find((path) =>
+      path.endsWith(".yearwego.backup.db"),
+    )!;
+    const db = new SQL.Database(inner[dbPath]);
+    change((sql) => db.run(sql));
+    inner[dbPath] = db.export();
+    db.close();
+  });
 }
 
 // The tables and columns the app’s 2026-11-20 journeys migration adds.
@@ -132,7 +106,7 @@ describe("a backup from the journeys build", () => {
       aims: opened.aims,
       days: [],
       problems: [],
-      decryptAudio: () => null,
+      decryptAudio: async () => null,
     };
     const markdown = buildMarkdown(source, new Map());
     expect(markdown).toContain("### Now · Running");

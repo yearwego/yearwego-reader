@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { unzipSync, zipSync, type Zippable } from 'fflate';
+import sodium from 'libsodium-wrappers-sumo';
 import initSqlJs from 'sql.js';
-import type { ArchiveFile, SqlLoader } from '../src/core';
+import type { ArchiveFile, OpenedBackup, SqlLoader, UnsealedArchive } from '../src/core';
+import { aad, chunkNonce, deriveKey, fromBase64UrlNoPadding } from '../src/core/crypto';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -12,8 +15,16 @@ export const loadSql: SqlLoader = () =>
       .buffer as ArrayBuffer,
   });
 
+export function fixtureBytes(name: string): Uint8Array {
+  return new Uint8Array(readFileSync(path.join(root, 'fixtures', name)));
+}
+
+export function asFile(name: string, bytes: Uint8Array): ArchiveFile {
+  return { name, blob: new Blob([bytes as BlobPart]) };
+}
+
 export function fixture(name: string): ArchiveFile {
-  return { name, bytes: new Uint8Array(readFileSync(path.join(root, 'fixtures', name))) };
+  return asFile(name, fixtureBytes(name));
 }
 
 export function vectors() {
@@ -23,8 +34,95 @@ export function vectors() {
 export const GOLDEN = 'golden.yearwego.backup.zip';
 export const GOLDEN_NO_MILESTONES = 'golden-no-milestones.yearwego.backup.zip';
 export const GOLDEN_SECOND_PASSPHRASE = 'golden-second-passphrase.yearwego.backup.zip';
-/** Made by the app up to 1.0.0 (13), when each sealed value's nonce sat in a column of its own. */
+/** Its database comes from the app up to 1.0.0 (13), when each sealed value's nonce sat in a column
+ *  of its own. Its seal was redone in chunks on 2026-12-03 (spec §5.2), around the same inner zip. */
 export const GOLDEN_SEPARATE_NONCES = 'golden-separate-nonces.yearwego.backup.zip';
 export const GOLDEN_COUNTS = 'golden-counts.yearwego.backup.zip';
 /** From 2026-12-03: a journey's photo and a milestone's own (spec §8.3). */
 export const GOLDEN_PHOTOS = 'golden-photos.yearwego.backup.zip';
+
+const PASSPHRASE = 'test';
+
+/** Every file in the opened inner zip, read whole: fine for the small golden archives. */
+export async function innerFiles(archive: UnsealedArchive): Promise<Record<string, Uint8Array>> {
+  const files: Record<string, Uint8Array> = {};
+  for (const [name, entry] of archive.entries) files[name] = await entry.read();
+  return files;
+}
+
+export function archiveKey(archive: UnsealedArchive, passphrase = PASSPHRASE): Uint8Array {
+  return deriveKey(passphrase, fromBase64UrlNoPadding(archive.header.salt), archive.header.kdfParams);
+}
+
+export function concat(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+/** Seals an inner zip as the app does (spec §5.2): a `YWGB` header, then chunks of `chunkBytes`
+ *  with the last one FINAL. The app seals 1 MiB a chunk. */
+export function sealStream(
+  innerZip: Uint8Array,
+  key: Uint8Array,
+  saltBase64: string,
+  chunkBytes = 1024 * 1024,
+): Uint8Array {
+  const streamNonce = sodium.randombytes_buf(16);
+  const parts: Uint8Array[] = [Uint8Array.from([0x59, 0x57, 0x47, 0x42, 0x01]), streamNonce];
+  let chunkIndex = 0;
+  let offset = 0;
+  do {
+    const plaintext = innerZip.subarray(offset, offset + chunkBytes);
+    offset += plaintext.length;
+    const isFinal = offset >= innerZip.length;
+    const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
+      plaintext,
+      aad.archiveChunk({
+        formatVersion: 1,
+        saltBase64,
+        streamNonceHex: sodium.to_hex(streamNonce),
+        chunkIndex,
+        isFinal,
+      }),
+      null,
+      chunkNonce(streamNonce, chunkIndex),
+      key,
+    );
+    const framing = new Uint8Array(5);
+    new DataView(framing.buffer).setUint32(0, ciphertext.length, true);
+    framing[4] = isFinal ? 1 : 0;
+    parts.push(framing, ciphertext);
+    chunkIndex += 1;
+  } while (offset < innerZip.length);
+  return concat(parts);
+}
+
+/** The backup `name` with its sealed entry swapped for `sealed`; `level` 0 stores it. */
+export function withSealed(name: string, sealed: Uint8Array, level: 0 | 6 = 6): ArchiveFile {
+  const outer = unzipSync(fixtureBytes(name));
+  const tree: Zippable = {};
+  for (const [entry, bytes] of Object.entries(outer)) {
+    tree[entry] = entry.endsWith('.yearwego.data.encrypted') ? [sealed, { level }] : bytes;
+  }
+  return asFile(name, zipSync(tree));
+}
+
+/** Rebuilds the backup `name` with changed inner files, sealed the way the app seals it. */
+export async function resealWith(
+  name: string,
+  archive: UnsealedArchive,
+  change: (inner: Record<string, Uint8Array>) => void,
+): Promise<ArchiveFile> {
+  const inner = await innerFiles(archive);
+  change(inner);
+  return withSealed(name, sealStream(zipSync(inner), archiveKey(archive), archive.header.salt));
+}
+
+export async function exported(backup: OpenedBackup): Promise<Record<string, Uint8Array>> {
+  return unzipSync(new Uint8Array(await (await backup.exportAll()).arrayBuffer()));
+}

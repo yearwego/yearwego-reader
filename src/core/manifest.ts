@@ -1,5 +1,5 @@
 import { checksum, hash32 } from './crypto';
-import type { ZipEntries } from './zip';
+import { readEntryOrNull, type ZipEntries } from './zip';
 
 export type ManifestEntry = { path: string; type: string; size: number; checksum: string };
 
@@ -37,25 +37,33 @@ export type IntegrityReport = {
 
 const MANIFEST_PATH = 'manifest.json';
 
-export function verifyManifest(entries: ZipEntries): {
+function parseManifest(bytes: Uint8Array | null): Manifest | null {
+  if (!bytes) return null;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as Manifest;
+    return Array.isArray(parsed.entries) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads each listed file once, one at a time, to check its size and checksum. */
+export async function verifyManifest(entries: ZipEntries): Promise<{
   manifest: Manifest | null;
   integrity: IntegrityReport;
-} {
+}> {
   const problems: IntegrityProblem[] = [];
   const damagedPaths = new Set<string>();
   const report = (): IntegrityReport => ({ ok: problems.length === 0, problems, damagedPaths });
 
-  const manifestBytes = entries.get(MANIFEST_PATH);
-  if (!manifestBytes) {
+  const manifestEntry = entries.get(MANIFEST_PATH);
+  if (!manifestEntry) {
     problems.push({ kind: 'manifest-missing', path: MANIFEST_PATH });
     return { manifest: null, integrity: report() };
   }
 
-  let manifest: Manifest;
-  try {
-    manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as Manifest;
-    if (!Array.isArray(manifest.entries)) throw new Error('No entries');
-  } catch {
+  const manifest = parseManifest(await readEntryOrNull(manifestEntry));
+  if (!manifest) {
     problems.push({ kind: 'manifest-unreadable', path: MANIFEST_PATH });
     return { manifest: null, integrity: report() };
   }
@@ -67,13 +75,17 @@ export function verifyManifest(entries: ZipEntries): {
   const listed = new Set<string>();
   for (const entry of manifest.entries) {
     listed.add(entry.path);
-    const bytes = entries.get(entry.path);
-    if (!bytes) {
+    const file = entries.get(entry.path);
+    if (!file) {
       problems.push({ kind: 'entry-missing', path: entry.path });
       damagedPaths.add(entry.path);
       continue;
     }
-    if (bytes.length !== entry.size) {
+    const bytes = await readEntryOrNull(file);
+    if (!bytes) {
+      problems.push({ kind: 'entry-checksum', path: entry.path });
+      damagedPaths.add(entry.path);
+    } else if (bytes.length !== entry.size) {
       problems.push({ kind: 'entry-size', path: entry.path });
       damagedPaths.add(entry.path);
     } else if (checksum(bytes) !== entry.checksum) {

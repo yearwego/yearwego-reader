@@ -2,7 +2,7 @@ import { countLine, countValue } from "./counts";
 import type { DecryptedAudio } from "./audio";
 import type { Aim, Day, Entry, Outcome } from "./logbook";
 import type { IntegrityProblem } from "./manifest";
-import { writeZip } from "./zip";
+import { ZipBuilder } from "./zip";
 
 export type ExportSource = {
   backupCreatedAt: string | null;
@@ -10,7 +10,7 @@ export type ExportSource = {
   aims: Aim[];
   days: Day[];
   problems: IntegrityProblem[];
-  decryptAudio: (entry: Entry) => DecryptedAudio | null;
+  decryptAudio: (entry: Entry) => Promise<DecryptedAudio | null>;
 };
 
 const OUTCOME_WORDS: Record<Outcome, string> = {
@@ -133,9 +133,10 @@ function entryMarkdown(entry: Entry, recordingFile: string | null): string {
   return lines.join("\n");
 }
 
-export function buildExport(source: ExportSource): Uint8Array {
+/** Recordings and photos go in first, one at a time, then the Markdown and JSON that name them. */
+export async function buildExport(source: ExportSource): Promise<Blob> {
   const plan = planFileNames(source.aims, source.days);
-  const files: { path: string; data: Uint8Array; compress: boolean }[] = [];
+  const zip = new ZipBuilder();
   const written = new Map<string, string>();
 
   const allEntries = [
@@ -147,33 +148,22 @@ export function buildExport(source: ExportSource): Uint8Array {
   for (const entry of allEntries) {
     const base = plan.get(entry.recordingId);
     if (!base) continue;
-    const audio = source.decryptAudio(entry);
+    const audio = await source.decryptAudio(entry);
     if (!audio || audio.bytes.length === 0) continue;
     const path = `${base}.${audio.extension}`;
-    files.push({ path, data: audio.bytes, compress: false });
+    zip.add(path, audio.bytes, false);
     written.set(entry.recordingId, path);
   }
 
   for (const [id, photo] of planPhotos(source.aims)) {
-    files.push({ path: photo.path, data: photo.jpeg, compress: false });
+    zip.add(photo.path, photo.jpeg, false);
     written.set(id, photo.path);
   }
 
-  const markdown = buildMarkdown(source, written);
-  const json = buildJson(source, written);
-  files.unshift(
-    {
-      path: "logbook.md",
-      data: new TextEncoder().encode(markdown),
-      compress: true,
-    },
-    {
-      path: "logbook.json",
-      data: new TextEncoder().encode(json),
-      compress: true,
-    },
-  );
-  return writeZip(files);
+  const encoder = new TextEncoder();
+  zip.add("logbook.md", encoder.encode(buildMarkdown(source, written)), true);
+  zip.add("logbook.json", encoder.encode(buildJson(source, written)), true);
+  return zip.finish();
 }
 
 /** The first is the one the app was working on; from 2026-11-20 others can be open beside it. */
