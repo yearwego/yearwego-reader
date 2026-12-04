@@ -26,7 +26,7 @@ If your backup was made before October 2, 2026, right after you replaced a lost 
 
 The SHA-256 of `dist/yearwego-reader.html` for this version is:
 
-<!-- sha256 -->`a8f24b5f3b544325d962e6b04c289b62d1e8b923bbe5135ed6bcd7a22cad36c6`<!-- /sha256 -->
+<!-- sha256 -->`9ed5bf71d08afd9c2e787e1d8651610a7fe22e3f2274642841a8de862486ab32`<!-- /sha256 -->
 
 On a Mac or Linux: `shasum -a 256 yearwego-reader.html`. On Windows: `certutil -hashfile yearwego-reader.html SHA256`.
 
@@ -82,6 +82,7 @@ npm run verify -- dist/yearwego-reader.html   # checks a built page; add --rebui
 - `tests/` runs the core in Node against `spec/vectors.json` and the archives in `fixtures/`.
 - `fixtures/` holds golden archives made by the app’s own backup code with made-up entries and the passphrase `TEST`. They contain no one’s real data. `golden-separate-nonces` comes from the app up to 1.0.0 (13), before each sealed value’s nonce moved into the value itself (spec §10.5); the others are current.
 - `netlify.toml` publishes the committed `dist/` to reader.yearwego.com as is, with no build on Netlify. To update the live page, rebuild and commit `dist/`.
+- Every pull request runs the type check, the tests, and `verify --rebuild` on a clean checkout (`.github/workflows/ci.yml`), so a committed page that a fresh build doesn’t reproduce fails the check.
 
 Pinned libraries: libsodium.js (sumo build, for Argon2id), sql.js (SQLite in WebAssembly), and fflate (zip). The page uses yearwego.com’s fonts, Newsreader, IBM Plex Sans, and Space Mono (latin subsets from Fontsource, SIL Open Font License), and Lucide icons (ISC). The build reads each library’s own license file and puts the texts in the page, under **Licenses** at the foot, and in a comment at the top of the file; it fails if anything bundled has no license notice.
 
