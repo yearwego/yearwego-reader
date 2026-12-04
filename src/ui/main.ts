@@ -10,6 +10,7 @@ import {
   unsealArchive,
   type Aim,
   type ArchiveFile,
+  type AudioResult,
   type Day,
   type Entry,
   type OpenedBackup,
@@ -74,10 +75,9 @@ function clearBlobUrls() {
   for (const url of blobUrls.splice(0)) URL.revokeObjectURL(url);
 }
 
-async function readFiles(list: FileList): Promise<ArchiveFile[]> {
-  return Promise.all(
-    [...list].map(async (file) => ({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) })),
-  );
+/** Each file is read a slice at a time as it opens, never loaded whole. */
+function readFiles(list: FileList): ArchiveFile[] {
+  return [...list].map((file) => ({ name: file.name, blob: file }));
 }
 
 function shortDate(ms: number): string {
@@ -360,7 +360,7 @@ function renderStart() {
     showOpening();
 
     try {
-      const files = await readFiles(fileInput.files);
+      const files = readFiles(fileInput.files);
       const archive = await unsealArchive(files, passphrase.input.value, progress.onProgress);
       await unlockAndShow(archive, undefined, progress, panel);
     } catch (caught) {
@@ -502,13 +502,22 @@ function playerFor(backup: OpenedBackup, entry: Entry, label: string): HTMLEleme
       { type: 'button', 'aria-label': length ? `Play ${label}, ${length}` : `Play ${label}` },
       h('span', { class: 'play-chip-circle' }, icon('play')),
     );
-    button.addEventListener('click', () => openPlayer());
+    button.addEventListener('click', () => {
+      button.disabled = true;
+      void openPlayer();
+    });
     container.replaceChildren(h('div', { class: 'play-chip' }, button, length ? h('span', { class: 'duration' }, length) : null));
     return button;
   };
 
-  const openPlayer = () => {
-    const result = backup.decryptAudio(entry);
+  const openPlayer = async () => {
+    let result: AudioResult;
+    try {
+      result = await backup.decryptAudio(entry);
+    } catch (caught) {
+      container.replaceChildren(h('p', { class: 'meta' }, messageFor(caught)));
+      return;
+    }
     if (!result.ok) {
       container.replaceChildren(h('p', { class: 'meta' }, 'This recording is damaged and can’t be played.'));
       return;
@@ -739,8 +748,7 @@ function renderLogbook(backup: OpenedBackup) {
     status.textContent = 'Putting your recordings and words into one file…';
     await nextPaint();
     try {
-      const zip = backup.exportAll();
-      const url = URL.createObjectURL(new Blob([zip as BlobPart], { type: 'application/zip' }));
+      const url = URL.createObjectURL(await backup.exportAll());
       const stamp = backup.info.createdAt ? localDate(Date.parse(backup.info.createdAt)) : localDate(Date.now());
       const link = h('a', { href: url, download: `yearwego-logbook-${stamp}.zip` });
       document.body.append(link);

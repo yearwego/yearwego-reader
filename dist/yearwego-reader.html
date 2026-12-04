@@ -4953,6 +4953,31 @@ B.prototype.to_Uint8Array = function() {
 	var e = new Uint8Array(this.length);
 	return e.set(r.HEAPU8.subarray(this.address, this.address + this.length)), e;
 }, t.add = o, t.base64_variants = m, t.compare = l, t.from_base64 = x$1, t.from_hex = b, t.from_string = v, t.increment = p, t.is_zero = h$1, t.memcmp = i$1, t.memzero = y, t.output_formats = T, t.pad = u, t.unpad = d, t.ready = s, t.symbols = c, t.to_base64 = E, t.to_hex = f, t.to_string = g;
+// src/core/errors.ts
+var MESSAGES = {
+	"not-a-backup": "This doesn’t look like a YearWeGo backup. Choose the file that ends in .yearwego.backup.zip.",
+	"unsupported-version": "This backup was made by a newer version of YearWeGo than this reader understands. Look for a newer copy of the reader.",
+	"wrong-passphrase": "That passphrase didn’t open this backup. Check each word and the dashes between them, then try again. If it’s right, the file may be damaged.",
+	"earlier-passphrase-needed": "Your passphrase opened the backup, but your words are locked with a passphrase you used before it. Enter that earlier passphrase.",
+	"no-key": "This backup opened, but it doesn’t carry the key to your words and recordings. They can only be read on the phone that made it.",
+	damaged: "Part of this backup is damaged and can’t be read.",
+	"out-of-memory": "This computer ran out of memory for this page. Close other tabs and windows, then try again."
+};
+var ReaderError = class extends Error {
+	code;
+	detail;
+	constructor(code, detail = null) {
+		super(MESSAGES[code]);
+		this.name = "ReaderError";
+		this.code = code;
+		this.detail = detail;
+	}
+};
+function isOutOfMemory(error) {
+	if (error instanceof RangeError) return true;
+	const text = String(error instanceof Error ? error.message : error);
+	return /out of memory|Cannot enlarge memory|allocation failed|Aborted\(OOM\)/i.test(text);
+}
 // src/core/crypto.ts
 var MAX_MEM_LIMIT = 1073741824;
 var MAX_OPS_LIMIT = 10;
@@ -4975,8 +5000,8 @@ var PACKED_MAGIC = [
 	49
 ];
 var PACKED_VERSION = 1;
-/** Splits a `YWG1` blob (spec §5.2): the 5-byte header, the 24-byte nonce, then ciphertext ‖ tag.
-*  The sealed inner zip and, since 2026-11-27, every sealed column use it. */
+/** Splits a `YWG1` blob (spec §2.1): the 5-byte header, the 24-byte nonce, then ciphertext ‖ tag.
+*  Every sealed column uses it since 2026-11-27, and every photo file. */
 function splitPacked(blob) {
 	if (blob.length < 45) return {
 		ok: false,
@@ -5019,13 +5044,23 @@ function unpadText(padded) {
 		return null;
 	}
 }
-/** Null when the tag does not verify: wrong key, wrong place, or damaged bytes. */
+/** Null when the tag does not verify: wrong key, wrong place, or damaged bytes. Running out of
+*  memory is thrown, so it can't read as a wrong passphrase. */
 function open(key, nonce, ciphertext, aad) {
 	try {
 		return t.crypto_aead_xchacha20poly1305_ietf_decrypt(null, ciphertext, aad, nonce, key);
-	} catch {
+	} catch (error) {
+		if (isOutOfMemory(error)) throw error;
 		return null;
 	}
+}
+/** A chunk's nonce (spec §5.2, §9.2): the 16-byte file or stream nonce, then the chunk's index as a
+*  64-bit little-endian number. */
+function chunkNonce(fileNonce, index) {
+	const nonce = /* @__PURE__ */ new Uint8Array(24);
+	nonce.set(fileNonce, 0);
+	new DataView(nonce.buffer).setBigUint64(16, BigInt(index), true);
+	return nonce;
 }
 function checksum(bytes) {
 	return t.to_hex(t.crypto_generichash(8, bytes, null));
@@ -5043,7 +5078,15 @@ function wipe(bytes) {
 	bytes?.fill(0);
 }
 var aad = {
-	archive: (formatVersion, saltBase64) => `v1|backup.archive|${formatVersion}|${saltBase64}`,
+	archiveChunk: (parts) => [
+		"v1",
+		"backup.archive.chunk",
+		String(parts.formatVersion),
+		parts.saltBase64,
+		parts.streamNonceHex,
+		String(parts.chunkIndex),
+		parts.isFinal ? "final" : "more"
+	].join("|"),
 	keyBackup: (cryptoKeyId) => `v1|crypto_key_backup|${cryptoKeyId}`,
 	dataKey: (cryptoKeyId) => `v1|crypto_key.data_encryption_key|${cryptoKeyId}`,
 	transcript: (transcriptId) => `v1|transcript.text|${transcriptId}`,
@@ -5072,106 +5115,6 @@ var NOT_A_LETTER = /[^a-z]+/g;
 /** The app's normalised form (spec §4): words of a–z joined by single dashes. */
 function normalizePassphrase(typed) {
 	return typed.normalize("NFKC").replace(INVISIBLE, "").toLowerCase().replace(NOT_A_LETTER, "-").replace(/^-+|-+$/g, "");
-}
-// src/core/errors.ts
-var MESSAGES = {
-	"not-a-backup": "This doesn’t look like a YearWeGo backup. Choose the file that ends in .yearwego.backup.zip.",
-	"unsupported-version": "This backup was made by a newer version of YearWeGo than this reader understands. Look for a newer copy of the reader.",
-	"wrong-passphrase": "That passphrase didn’t open this backup. Check each word and the dashes between them, then try again. If it’s right, the file may be damaged.",
-	"earlier-passphrase-needed": "Your passphrase opened the backup, but your words are locked with a passphrase you used before it. Enter that earlier passphrase.",
-	"no-key": "This backup opened, but it doesn’t carry the key to your words and recordings. They can only be read on the phone that made it.",
-	damaged: "Part of this backup is damaged and can’t be read.",
-	"out-of-memory": "This computer ran out of memory for this page. Close other tabs and windows, then try again."
-};
-var ReaderError = class extends Error {
-	code;
-	detail;
-	constructor(code, detail = null) {
-		super(MESSAGES[code]);
-		this.name = "ReaderError";
-		this.code = code;
-		this.detail = detail;
-	}
-};
-function isOutOfMemory(error) {
-	if (error instanceof RangeError) return true;
-	const text = String(error instanceof Error ? error.message : error);
-	return /out of memory|Cannot enlarge memory|allocation failed|Aborted\(OOM\)/i.test(text);
-}
-// src/core/manifest.ts
-var MANIFEST_PATH = "manifest.json";
-function verifyManifest(entries) {
-	const problems = [];
-	const damagedPaths = /* @__PURE__ */ new Set();
-	const report = () => ({
-		ok: problems.length === 0,
-		problems,
-		damagedPaths
-	});
-	const manifestBytes = entries.get(MANIFEST_PATH);
-	if (!manifestBytes) {
-		problems.push({
-			kind: "manifest-missing",
-			path: MANIFEST_PATH
-		});
-		return {
-			manifest: null,
-			integrity: report()
-		};
-	}
-	let manifest;
-	try {
-		manifest = JSON.parse(new TextDecoder().decode(manifestBytes));
-		if (!Array.isArray(manifest.entries)) throw new Error("No entries");
-	} catch {
-		problems.push({
-			kind: "manifest-unreadable",
-			path: MANIFEST_PATH
-		});
-		return {
-			manifest: null,
-			integrity: report()
-		};
-	}
-	const { manifest_hash: recorded, ...unsigned } = manifest;
-	if (recorded !== hash32(new TextEncoder().encode(JSON.stringify(unsigned)))) problems.push({
-		kind: "manifest-hash",
-		path: MANIFEST_PATH
-	});
-	const listed = /* @__PURE__ */ new Set();
-	for (const entry of manifest.entries) {
-		listed.add(entry.path);
-		const bytes = entries.get(entry.path);
-		if (!bytes) {
-			problems.push({
-				kind: "entry-missing",
-				path: entry.path
-			});
-			damagedPaths.add(entry.path);
-			continue;
-		}
-		if (bytes.length !== entry.size) {
-			problems.push({
-				kind: "entry-size",
-				path: entry.path
-			});
-			damagedPaths.add(entry.path);
-		} else if (checksum(bytes) !== entry.checksum) {
-			problems.push({
-				kind: "entry-checksum",
-				path: entry.path
-			});
-			damagedPaths.add(entry.path);
-		}
-	}
-	for (const path of entries.keys()) if (path !== MANIFEST_PATH && !listed.has(path)) problems.push({
-		kind: "entry-unlisted",
-		path
-	});
-	return {
-		manifest,
-		integrity: report()
-	};
 }
 // node_modules/fflate/esm/browser.js
 var u8 = Uint8Array;
@@ -5826,60 +5769,144 @@ var mrg = function(a, b) {
 	for (var k in b) o[k] = b[k];
 	return o;
 };
-var b2 = function(d, b) {
-	return d[b] | d[b + 1] << 8;
-};
-var b4 = function(d, b) {
-	return (d[b] | d[b + 1] << 8 | d[b + 2] << 16 | d[b + 3] << 24) >>> 0;
-};
-var b8 = function(d, b) {
-	return b4(d, b) + b4(d, b + 4) * 4294967296;
-};
 var wbytes = function(d, b, v) {
 	for (; v; ++b) d[b] = v, v >>>= 8;
 };
 /**
-* Compresses data with DEFLATE without any wrapper
-* @param data The data to compress
-* @param opts The compression options
-* @returns The deflated version of the data
+* Streaming DEFLATE compression
 */
-function deflateSync(data, opts) {
-	return dopt(data, opts || {}, 0, 0);
-}
+var Deflate = /* @__PURE__ */ function() {
+	function Deflate(opts, cb) {
+		if (typeof opts == "function") cb = opts, opts = {};
+		this.ondata = cb;
+		this.o = opts || {};
+		this.s = {
+			l: 0,
+			i: 32768,
+			w: 32768,
+			z: 32768
+		};
+		this.b = new u8(98304);
+		if (this.o.dictionary) {
+			var dict = this.o.dictionary.subarray(-32768);
+			this.b.set(dict, 32768 - dict.length);
+			this.s.i = 32768 - dict.length;
+		}
+	}
+	Deflate.prototype.p = function(c, f) {
+		this.ondata(dopt(c, this.o, 0, 0, this.s), f);
+	};
+	/**
+	* Pushes a chunk to be deflated
+	* @param chunk The chunk to push
+	* @param final Whether this is the last chunk
+	*/
+	Deflate.prototype.push = function(chunk, final) {
+		if (!this.ondata) err(5);
+		if (this.s.l) err(4);
+		var endLen = chunk.length + this.s.z;
+		if (endLen > this.b.length) {
+			if (endLen > 2 * this.b.length - 32768) {
+				var newBuf = new u8(endLen & -32768);
+				newBuf.set(this.b.subarray(0, this.s.z));
+				this.b = newBuf;
+			}
+			var split = this.b.length - this.s.z;
+			this.b.set(chunk.subarray(0, split), this.s.z);
+			this.s.z = this.b.length;
+			this.p(this.b, false);
+			this.b.set(this.b.subarray(-32768));
+			this.b.set(chunk.subarray(split), 32768);
+			this.s.z = chunk.length - split + 32768;
+			this.s.i = 32766, this.s.w = 32768;
+		} else {
+			this.b.set(chunk, this.s.z);
+			this.s.z += chunk.length;
+		}
+		this.s.l = final & 1;
+		if (this.s.z > this.s.w + 8191 || final) {
+			this.p(this.b, final || false);
+			this.s.w = this.s.i, this.s.i -= 2;
+		}
+		if (final) {
+			this.s = this.o = {};
+			this.b = et;
+		}
+	};
+	/**
+	* Flushes buffered uncompressed data. Useful to immediately retrieve the
+	* deflated output for small inputs.
+	* @param sync Whether to flush to a byte boundary. A sync flush takes 4-5
+	*             extra bytes, but guarantees all pushed data is immediately
+	*             decompressible. A separate DEFLATE stream may be concatenated
+	*             with the current output after a sync flush.
+	*/
+	Deflate.prototype.flush = function(sync) {
+		if (!this.ondata) err(5);
+		if (this.s.l) err(4);
+		this.p(this.b, false);
+		this.s.w = this.s.i, this.s.i -= 2;
+		if (sync) {
+			var c = new u8(6);
+			c[0] = this.s.r >> 3;
+			var ep = wfblk(c, this.s.r, et);
+			this.s.r = 0;
+			this.ondata(c.subarray(0, ep >> 3), false);
+		}
+	};
+	return Deflate;
+}();
+/**
+* Streaming DEFLATE decompression
+*/
+var Inflate = /* @__PURE__ */ function() {
+	function Inflate(opts, cb) {
+		if (typeof opts == "function") cb = opts, opts = {};
+		this.ondata = cb;
+		var dict = opts && opts.dictionary && opts.dictionary.subarray(-32768);
+		this.s = {
+			i: 0,
+			b: dict ? dict.length : 0
+		};
+		this.o = new u8(32768);
+		this.p = new u8(0);
+		if (dict) this.o.set(dict);
+	}
+	Inflate.prototype.e = function(c) {
+		if (!this.ondata) err(5);
+		if (this.d) err(4);
+		if (!this.p.length) this.p = c;
+		else if (c.length) {
+			var n = new u8(this.p.length + c.length);
+			n.set(this.p), n.set(c, this.p.length), this.p = n;
+		}
+	};
+	Inflate.prototype.c = function(final) {
+		this.s.i = +(this.d = final || false);
+		var bts = this.s.b;
+		var dt = inflt(this.p, this.s, this.o);
+		this.ondata(slc(dt, bts, this.s.b), this.d);
+		this.o = slc(dt, this.s.b - 32768), this.s.b = this.o.length;
+		this.p = slc(this.p, this.s.p / 8 | 0), this.s.p &= 7;
+	};
+	/**
+	* Pushes a chunk to be inflated
+	* @param chunk The chunk to push
+	* @param final Whether this is the final chunk
+	*/
+	Inflate.prototype.push = function(chunk, final) {
+		this.e(chunk), this.c(final);
+	};
+	return Inflate;
+}();
 function inflateSync(data, opts) {
 	return inflt(data, { i: 2 }, opts && opts.out, opts && opts.dictionary);
 }
-var fltn = function(d, p, t, o) {
-	for (var k in d) {
-		var val = d[k], n = p + k, op = o;
-		if (Array.isArray(val)) op = mrg(o, val[1]), val = val[0];
-		if (ArrayBuffer.isView(val)) t[n] = [val, op];
-		else {
-			t[n += "/"] = [new u8(0), op];
-			fltn(val, n, t, o);
-		}
-	}
-};
 var te = typeof TextEncoder != "undefined" && /*#__PURE__*/ new TextEncoder();
 var td = typeof TextDecoder != "undefined" && /*#__PURE__*/ new TextDecoder();
 try {
 	td.decode(et, { stream: true });
 } catch (e) {}
-var dutf8 = function(d) {
-	for (var r = "", i = 0;;) {
-		var c = d[i++];
-		var eb = (c > 127) + (c > 223) + (c > 239);
-		if (i + eb > d.length) return {
-			s: r,
-			r: slc(d, i - 1)
-		};
-		if (!eb) r += String.fromCharCode(c);
-		else if (eb == 3) c = ((c & 15) << 18 | (d[i++] & 63) << 12 | (d[i++] & 63) << 6 | d[i++] & 63) - 65536, r += String.fromCharCode(55296 | c >> 10, 56320 | c & 1023);
-		else if (eb & 1) r += String.fromCharCode((c & 31) << 6 | d[i++] & 63);
-		else r += String.fromCharCode((c & 15) << 12 | (d[i++] & 63) << 6 | d[i++] & 63);
-	}
-};
 /**
 * Converts a string into a Uint8Array for use with compression/decompression methods
 * @param str The string to encode
@@ -5914,58 +5941,8 @@ function strToU8(str, latin1) {
 	}
 	return slc(ar, 0, ai);
 }
-/**
-* Converts a Uint8Array to a string
-* @param dat The data to decode to string
-* @param latin1 Whether or not to interpret the data as Latin-1. This should
-*               not need to be true unless encoding to binary string.
-* @returns The original UTF-8/Latin-1 string
-*/
-function strFromU8(dat, latin1) {
-	if (latin1) {
-		var r = "";
-		for (var i = 0; i < dat.length; i += 16384) r += String.fromCharCode.apply(null, dat.subarray(i, i + 16384));
-		return r;
-	} else if (td) return td.decode(dat);
-	else {
-		var _a = dutf8(dat), s = _a.s, r = _a.r;
-		if (r.length) err(8);
-		return s;
-	}
-}
-var slzh = function(d, b) {
-	return b + 30 + b2(d, b + 26) + b2(d, b + 28);
-};
-var zh = function(d, b, z) {
-	var fnl = b2(d, b + 28), efl = b2(d, b + 30), fn = strFromU8(d.subarray(b + 46, b + 46 + fnl), !(b2(d, b + 8) & 2048)), es = b + 46 + fnl;
-	var _a = z64hs(d, es, efl, z, b4(d, b + 20), b4(d, b + 24), b4(d, b + 42)), sc = _a[0], su = _a[1], off = _a[2];
-	return [
-		b2(d, b + 10),
-		sc,
-		su,
-		fn,
-		es + efl + b2(d, b + 32),
-		off
-	];
-};
-var z64hs = function(d, b, l, z, sc, su, off) {
-	var nsc = sc == 4294967295, nsu = su == 4294967295, noff = off == 4294967295, e = b + l;
-	var nf = nsc + nsu + noff;
-	if (z && nf) {
-		for (; b + 4 < e; b += 4 + b2(d, b + 2)) if (b2(d, b) == 1) return [
-			nsc ? b8(d, b + 4 + 8 * nsu) : sc,
-			nsu ? b8(d, b + 4) : su,
-			noff ? b8(d, b + 4 + 8 * (nsu + nsc)) : off,
-			1
-		];
-		if (z < 2) err(13);
-	}
-	return [
-		sc,
-		su,
-		off,
-		0
-	];
+var dbf = function(l) {
+	return l == 1 ? 3 : l < 6 ? 2 : l == 9 ? 1 : 0;
 };
 var exfl = function(ex) {
 	var le = 0;
@@ -6018,133 +5995,759 @@ var wzf = function(o, b, c, d, e) {
 	wbytes(o, b + 16, e);
 };
 /**
-* Synchronously creates a ZIP file. Prefer using `zip` for better performance
-* with more than one file.
-* @param data The directory structure for the ZIP archive
-* @param opts The main options, merged with per-file options
-* @returns The generated ZIP archive
+* A pass-through stream to keep data uncompressed in a ZIP archive.
 */
-function zipSync(data, opts) {
-	if (!opts) opts = {};
-	var r = {};
-	var files = [];
-	fltn(data, "", r, opts);
-	var o = 0;
-	var tot = 0;
-	for (var fn in r) {
-		var _a = r[fn], file = _a[0], p = _a[1];
-		var compression = p.level == 0 ? 0 : 8;
-		var f = strToU8(fn), s = f.length;
-		var com = p.comment, m = com && strToU8(com), ms = m && m.length;
-		var exl = exfl(p.extra);
-		if (s > 65535) err(11);
-		var d = compression ? deflateSync(file, p) : file, l = d.length;
-		var c = crc();
-		c.p(file);
-		files.push(mrg(p, {
-			size: file.length,
-			crc: c.d(),
-			c: d,
-			f,
-			m,
-			u: s != fn.length || m && com.length != ms,
-			o,
-			compression
-		}));
-		o += 30 + s + exl + l;
-		tot += 76 + 2 * (s + exl) + (ms || 0) + l;
+var ZipPassThrough = /* @__PURE__ */ function() {
+	/**
+	* Creates a pass-through stream that can be added to ZIP archives
+	* @param filename The filename to associate with this data stream
+	*/
+	function ZipPassThrough(filename) {
+		this.filename = filename;
+		this.c = crc();
+		this.size = 0;
+		this.compression = 0;
 	}
-	var out = new u8(tot + 22), oe = o, cdl = tot - o;
-	for (var i = 0; i < files.length; ++i) {
-		var f = files[i];
-		wzh(out, f.o, f, f.f, f.u, f.c.length);
-		var badd = 30 + f.f.length + exfl(f.extra);
-		out.set(f.c, f.o + badd);
-		wzh(out, o, f, f.f, f.u, f.c.length, f.o, f.m), o += 16 + badd + (f.m ? f.m.length : 0);
-	}
-	wzf(out, o, files.length, cdl, oe);
-	return out;
-}
+	/**
+	* Processes a chunk and pushes to the output stream. You can override this
+	* method in a subclass for custom behavior, but by default this passes
+	* the data through. You must call this.ondata(err, chunk, final) at some
+	* point in this method.
+	* @param chunk The chunk to process
+	* @param final Whether this is the last chunk
+	*/
+	ZipPassThrough.prototype.process = function(chunk, final) {
+		this.ondata(null, chunk, final);
+	};
+	/**
+	* Pushes a chunk to be added. If you are subclassing this with a custom
+	* compression algorithm, note that you must push data from the source
+	* file only, pre-compression.
+	* @param chunk The chunk to push
+	* @param final Whether this is the last chunk
+	*/
+	ZipPassThrough.prototype.push = function(chunk, final) {
+		if (!this.ondata) err(5);
+		this.c.p(chunk);
+		this.size += chunk.length;
+		if (final) this.crc = this.c.d();
+		this.process(chunk, final || false);
+	};
+	return ZipPassThrough;
+}();
 /**
-* Synchronously decompresses a ZIP archive. Prefer using `unzip` for better
-* performance with more than one file.
-* @param data The raw compressed ZIP file
-* @param opts The ZIP extraction options
-* @returns The decompressed files
+* Streaming DEFLATE compression for ZIP archives. Prefer using AsyncZipDeflate
+* for better performance
 */
-function unzipSync(data, opts) {
-	var files = {};
-	var e = data.length - 22;
-	for (; b4(data, e) != 101010256; --e) if (!e || data.length - e > 65558) err(13);
-	var c = b2(data, e + 8);
-	if (!c) return {};
-	var o = b4(data, e + 16);
-	var z = b4(data, e - 20) == 117853008;
-	if (z) {
-		var ze = b4(data, e - 12);
-		z = b4(data, ze) == 101075792;
-		if (z) {
-			c = b4(data, ze + 32);
-			o = b4(data, ze + 48);
-		}
+var ZipDeflate = /* @__PURE__ */ function() {
+	/**
+	* Creates a DEFLATE stream that can be added to ZIP archives
+	* @param filename The filename to associate with this data stream
+	* @param opts The compression options
+	*/
+	function ZipDeflate(filename, opts) {
+		var _this = this;
+		if (!opts) opts = {};
+		ZipPassThrough.call(this, filename);
+		this.d = new Deflate(opts, function(dat, final) {
+			_this.ondata(null, dat, final);
+		});
+		this.compression = 8;
+		this.flag = dbf(opts.level);
 	}
-	var fltr = opts && opts.filter;
-	for (var i = 0; i < c; ++i) {
-		var _a = zh(data, o, z), c_2 = _a[0], sc = _a[1], su = _a[2], fn = _a[3], no = _a[4], off = _a[5], b = slzh(data, off);
-		o = no;
-		if (!fltr || fltr({
-			name: fn,
-			size: sc,
-			originalSize: su,
-			compression: c_2
-		})) {
-			if (!c_2) files[fn] = slc(data, b, b + sc);
-			else if (c_2 == 8) files[fn] = inflateSync(data.subarray(b, b + sc), { out: new u8(su) });
-			else err(14, "unknown compression type " + c_2);
+	ZipDeflate.prototype.process = function(chunk, final) {
+		try {
+			this.d.push(chunk, final);
+		} catch (e) {
+			this.ondata(e, null, final);
 		}
+	};
+	/**
+	* Pushes a chunk to be deflated
+	* @param chunk The chunk to push
+	* @param final Whether this is the last chunk
+	*/
+	ZipDeflate.prototype.push = function(chunk, final) {
+		ZipPassThrough.prototype.push.call(this, chunk, final);
+	};
+	return ZipDeflate;
+}();
+/**
+* A zippable archive to which files can incrementally be added
+*/
+var Zip = /* @__PURE__ */ function() {
+	/**
+	* Creates an empty ZIP archive to which files can be added
+	* @param cb The callback to call whenever data for the generated ZIP archive
+	*           is available
+	*/
+	function Zip(cb) {
+		this.ondata = cb;
+		this.u = [];
+		this.d = 1;
 	}
-	return files;
-}
+	/**
+	* Adds a file to the ZIP archive
+	* @param file The file stream to add
+	*/
+	Zip.prototype.add = function(file) {
+		var _this = this;
+		if (!this.ondata) err(5);
+		if (this.d & 2) this.ondata(err(4 + (this.d & 1) * 8, 0, 1), null, false);
+		else {
+			var f = strToU8(file.filename), fl_1 = f.length;
+			var com = file.comment, o = com && strToU8(com);
+			var u = fl_1 != file.filename.length || o && com.length != o.length;
+			var hl_1 = fl_1 + exfl(file.extra) + 30;
+			if (fl_1 > 65535) this.ondata(err(11, 0, 1), null, false);
+			var header = new u8(hl_1);
+			wzh(header, 0, file, f, u, -1);
+			var chks_1 = [header];
+			var pAll_1 = function() {
+				for (var _i = 0, chks_2 = chks_1; _i < chks_2.length; _i++) {
+					var chk = chks_2[_i];
+					_this.ondata(null, chk, false);
+				}
+				chks_1 = [];
+			};
+			var tr_1 = this.d;
+			this.d = 0;
+			var ind_1 = this.u.length;
+			var uf_1 = mrg(file, {
+				f,
+				u,
+				o,
+				t: function() {
+					if (file.terminate) file.terminate();
+				},
+				r: function() {
+					pAll_1();
+					if (tr_1) {
+						var nxt = _this.u[ind_1 + 1];
+						if (nxt) nxt.r();
+						else _this.d = 1;
+					}
+					tr_1 = 1;
+				}
+			});
+			var cl_1 = 0;
+			file.ondata = function(err, dat, final) {
+				if (err) {
+					_this.ondata(err, dat, final);
+					_this.terminate();
+				} else {
+					cl_1 += dat.length;
+					chks_1.push(dat);
+					if (final) {
+						var dd = new u8(16);
+						wbytes(dd, 0, 134695760);
+						wbytes(dd, 4, file.crc);
+						wbytes(dd, 8, cl_1);
+						wbytes(dd, 12, file.size);
+						chks_1.push(dd);
+						uf_1.c = cl_1, uf_1.b = hl_1 + cl_1 + 16, uf_1.crc = file.crc, uf_1.size = file.size;
+						if (tr_1) uf_1.r();
+						tr_1 = 1;
+					} else if (tr_1) pAll_1();
+				}
+			};
+			this.u.push(uf_1);
+		}
+	};
+	/**
+	* Ends the process of adding files and prepares to emit the final chunks.
+	* This *must* be called after adding all desired files for the resulting
+	* ZIP file to work properly.
+	*/
+	Zip.prototype.end = function() {
+		var _this = this;
+		if (this.d & 2) {
+			this.ondata(err(4 + (this.d & 1) * 8, 0, 1), null, true);
+			return;
+		}
+		if (this.d) this.e();
+		else this.u.push({
+			r: function() {
+				if (!(_this.d & 1)) return;
+				_this.u.splice(-1, 1);
+				_this.e();
+			},
+			t: function() {}
+		});
+		this.d = 3;
+	};
+	Zip.prototype.e = function() {
+		var bt = 0, l = 0, tl = 0;
+		for (var _i = 0, _a = this.u; _i < _a.length; _i++) {
+			var f = _a[_i];
+			tl += 46 + f.f.length + exfl(f.extra) + (f.o ? f.o.length : 0);
+		}
+		var out = new u8(tl + 22);
+		for (var _b = 0, _c = this.u; _b < _c.length; _b++) {
+			var f = _c[_b];
+			wzh(out, bt, f, f.f, f.u, -f.c - 2, l, f.o);
+			bt += 46 + f.f.length + exfl(f.extra) + (f.o ? f.o.length : 0), l += f.b;
+		}
+		wzf(out, bt, this.u.length, tl, l);
+		this.ondata(null, out, true);
+		this.d = 2;
+	};
+	/**
+	* A method to terminate any internal workers used by the stream. Subsequent
+	* calls to add() will fail.
+	*/
+	Zip.prototype.terminate = function() {
+		for (var _i = 0, _a = this.u; _i < _a.length; _i++) _a[_i].t();
+		this.d = 2;
+	};
+	return Zip;
+}();
 // src/core/zip.ts
-function isZip(bytes) {
-	return bytes.length >= 4 && bytes[0] === 80 && bytes[1] === 75;
+/** The zip's own structure doesn't hold together. */
+var ZipFormatError = class extends Error {
+	constructor(message) {
+		super(message);
+		this.name = "ZipFormatError";
+	}
+};
+/** fflate marks its own errors with a numeric `code`. */
+function isFlateError(error) {
+	return error instanceof Error && typeof error.code === "number";
 }
-function readZip(bytes, onFailure) {
-	let raw;
+function isZipFailure(error) {
+	return error instanceof ZipFormatError || isFlateError(error);
+}
+/** Out of memory is checked first: an allocation failure once read as a damaged file. Only a
+*  zip or inflate failure is the file's fault; anything else passes through as it is. */
+function asReaderError(error, onZipFailure) {
+	if (error instanceof ReaderError) return error;
+	if (isOutOfMemory(error)) return new ReaderError("out-of-memory");
+	if (isZipFailure(error)) return new ReaderError(onZipFailure, error.message);
+	return error;
+}
+var SLICE_BYTES = 4194304;
+var LOCAL_HEADER_BYTES = 30;
+var CENTRAL_HEADER_BYTES = 46;
+var END_BYTES = 22;
+var MAX_COMMENT_BYTES = 65535;
+var ZIP64_LOCATOR_BYTES = 20;
+var ZIP64_END_BYTES = 56;
+var ZIP64_EXTRA_ID = 1;
+/** Room for the local header's extra field, so most entries read in one slice. */
+var LOCAL_EXTRA_ALLOWANCE = 1024;
+var FLAG_ENCRYPTED = 1;
+var FLAG_UTF8 = 2048;
+var STORED = 0;
+var DEFLATED = 8;
+var SIGNATURE = {
+	local: 67324752,
+	central: 33639248,
+	end: 101010256,
+	zip64Locator: 117853008,
+	zip64End: 101075792
+};
+async function slice(blob, start, end) {
+	return new Uint8Array(await blob.slice(start, end).arrayBuffer());
+}
+/** The whole Blob, a slice at a time. */
+async function streamBlob(blob, onData) {
+	for (let at = 0; at < blob.size; at += SLICE_BYTES) onData(await slice(blob, at, Math.min(blob.size, at + SLICE_BYTES)));
+}
+/** Little-endian fields that throw `ZipFormatError`, not a RangeError, past the end. */
+var Fields = class {
+	bytes;
+	view;
+	constructor(bytes) {
+		this.bytes = bytes;
+		this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	}
+	check(offset, length) {
+		if (offset < 0 || offset + length > this.bytes.length) throw new ZipFormatError("A zip record runs past its end.");
+	}
+	u16(offset) {
+		this.check(offset, 2);
+		return this.view.getUint16(offset, true);
+	}
+	u32(offset) {
+		this.check(offset, 4);
+		return this.view.getUint32(offset, true);
+	}
+	u64(offset) {
+		this.check(offset, 8);
+		const value = this.view.getBigUint64(offset, true);
+		if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new ZipFormatError("A zip size is too large.");
+		return Number(value);
+	}
+	sub(offset, length) {
+		this.check(offset, length);
+		return this.bytes.subarray(offset, offset + length);
+	}
+};
+function decodeName(bytes, utf8) {
+	if (utf8) return new TextDecoder().decode(bytes);
+	let text = "";
+	for (const byte of bytes) text += String.fromCharCode(byte);
+	return text;
+}
+function findEnd(tail) {
+	for (let at = tail.length - END_BYTES; at >= 0; at -= 1) if (tail[at] === 80 && tail[at + 1] === 75 && tail[at + 2] === 5 && tail[at + 3] === 6) return at;
+	throw new ZipFormatError("This isn’t a complete zip file.");
+}
+async function zip64End(blob, endOffset) {
+	if (endOffset < ZIP64_LOCATOR_BYTES) throw new ZipFormatError("The zip’s 64-bit directory is missing.");
+	const locator = new Fields(await slice(blob, endOffset - ZIP64_LOCATOR_BYTES, endOffset));
+	if (locator.u32(0) !== SIGNATURE.zip64Locator) throw new ZipFormatError("The zip’s 64-bit directory is missing.");
+	const recordOffset = locator.u64(8);
+	const record = new Fields(await slice(blob, recordOffset, recordOffset + ZIP64_END_BYTES));
+	if (record.u32(0) !== SIGNATURE.zip64End) throw new ZipFormatError("The zip’s 64-bit directory is damaged.");
+	return {
+		count: record.u64(32),
+		directorySize: record.u64(40),
+		directoryOffset: record.u64(48)
+	};
+}
+function zip64Extra(extra) {
+	for (let at = 0; at + 4 <= extra.bytes.length;) {
+		const id = extra.u16(at);
+		const length = extra.u16(at + 2);
+		if (id === ZIP64_EXTRA_ID) return new Fields(extra.sub(at + 4, length));
+		at += 4 + length;
+	}
+	throw new ZipFormatError("A zip entry’s 64-bit sizes are missing.");
+}
+async function centralDirectory(blob) {
+	const tailStart = Math.max(0, blob.size - END_BYTES - MAX_COMMENT_BYTES);
+	const tail = new Fields(await slice(blob, tailStart, blob.size));
+	const endAt = findEnd(tail.bytes);
+	let count = tail.u16(endAt + 10);
+	let directorySize = tail.u32(endAt + 12);
+	let directoryOffset = tail.u32(endAt + 16);
+	if (count === 65535 || directorySize === 4294967295 || directoryOffset === 4294967295) ({count, directorySize, directoryOffset} = await zip64End(blob, tailStart + endAt));
+	if (directoryOffset + directorySize > blob.size) throw new ZipFormatError("The zip’s directory runs past the end of the file.");
+	const directory = new Fields(await slice(blob, directoryOffset, directoryOffset + directorySize));
+	const located = [];
+	let at = 0;
+	for (let index = 0; index < count; index += 1) {
+		if (directory.u32(at) !== SIGNATURE.central) throw new ZipFormatError("The zip’s directory is damaged.");
+		const flags = directory.u16(at + 8);
+		const nameLength = directory.u16(at + 28);
+		const extraLength = directory.u16(at + 30);
+		const commentLength = directory.u16(at + 32);
+		let compressedSize = directory.u32(at + 20);
+		let size = directory.u32(at + 24);
+		let localOffset = directory.u32(at + 42);
+		if (size === 4294967295 || compressedSize === 4294967295 || localOffset === 4294967295) {
+			const wide = zip64Extra(new Fields(directory.sub(at + CENTRAL_HEADER_BYTES + nameLength, extraLength)));
+			let field = 0;
+			if (size === 4294967295) {
+				size = wide.u64(field);
+				field += 8;
+			}
+			if (compressedSize === 4294967295) {
+				compressedSize = wide.u64(field);
+				field += 8;
+			}
+			if (localOffset === 4294967295) localOffset = wide.u64(field);
+		}
+		located.push({
+			path: decodeName(directory.sub(at + CENTRAL_HEADER_BYTES, nameLength), (flags & FLAG_UTF8) !== 0),
+			method: directory.u16(at + 10),
+			encrypted: (flags & FLAG_ENCRYPTED) !== 0,
+			compressedSize,
+			size,
+			nameLength,
+			localOffset
+		});
+		at += CENTRAL_HEADER_BYTES + nameLength + extraLength + commentLength;
+	}
+	return located;
+}
+function entryFor(blob, located) {
+	const { path, localOffset, compressedSize } = located;
+	const checkReadable = () => {
+		if (located.encrypted) throw new ZipFormatError(`${path} has a zip password.`);
+		if (located.method !== STORED && located.method !== DEFLATED) throw new ZipFormatError(`${path} uses compression method ${located.method}.`);
+	};
+	const dataOffset = (header) => {
+		if (header.u32(0) !== SIGNATURE.local) throw new ZipFormatError(`${path} has no local header.`);
+		return LOCAL_HEADER_BYTES + header.u16(26) + header.u16(28);
+	};
+	const read = async () => {
+		checkReadable();
+		const guess = LOCAL_HEADER_BYTES + located.nameLength + LOCAL_EXTRA_ALLOWANCE + compressedSize;
+		const window = new Fields(await slice(blob, localOffset, localOffset + guess));
+		const start = dataOffset(window);
+		const compressed = start + compressedSize <= window.bytes.length ? window.sub(start, compressedSize) : await slice(blob, localOffset + start, localOffset + start + compressedSize);
+		if (compressed.length !== compressedSize) throw new ZipFormatError(`${path} runs past the end of the file.`);
+		if (located.method === STORED) return compressed;
+		return inflateSync(compressed, { out: new Uint8Array(located.size) });
+	};
+	const stream = async (onData) => {
+		checkReadable();
+		const start = localOffset + dataOffset(new Fields(await slice(blob, localOffset, localOffset + LOCAL_HEADER_BYTES)));
+		const end = start + compressedSize;
+		if (end > blob.size) throw new ZipFormatError(`${path} runs past the end of the file.`);
+		if (located.method === STORED) {
+			await streamBlob(blob.slice(start, end), onData);
+			return;
+		}
+		const inflater = new Inflate((data) => onData(data));
+		for (let at = start; at < end; at += SLICE_BYTES) {
+			const next = Math.min(end, at + SLICE_BYTES);
+			inflater.push(await slice(blob, at, next), next === end);
+		}
+	};
+	return {
+		path,
+		size: located.size,
+		read,
+		stream
+	};
+}
+async function isZip(blob) {
+	const head = await slice(blob, 0, 2);
+	return head.length === 2 && head[0] === 80 && head[1] === 75;
+}
+async function readZip(blob, onFailure) {
+	let located;
 	try {
-		raw = unzipSync(bytes);
+		located = await centralDirectory(blob);
 	} catch (error) {
-		throw new ReaderError(onFailure, error instanceof Error ? error.message : String(error));
+		throw asReaderError(error, onFailure);
 	}
 	const entries = /* @__PURE__ */ new Map();
-	for (const [name, data] of Object.entries(raw)) {
-		if (name.endsWith("/") || name.startsWith("__MACOSX/")) continue;
-		entries.set(name, data);
+	for (const item of located) {
+		if (item.path.endsWith("/") || item.path.startsWith("__MACOSX/")) continue;
+		entries.set(item.path, entryFor(blob, item));
 	}
 	return entries;
 }
+/** Null when the entry's own bytes don't hold together; the rest of the archive still reads. */
+async function readEntryOrNull(entry) {
+	try {
+		return await entry.read();
+	} catch (error) {
+		if (isZipFailure(error)) return null;
+		throw asReaderError(error, "damaged");
+	}
+}
 function findBySuffix(entries, suffix) {
-	for (const [name, data] of entries) if (name.endsWith(suffix)) return [name, data];
+	for (const [name, entry] of entries) if (name.endsWith(suffix)) return entry;
 	return null;
 }
-/** Entries are stored, not deflated, when they are already compressed (audio). */
-function writeZip(files) {
-	const tree = {};
-	for (const file of files) tree[file.path] = [file.data, { level: file.compress ? 6 : 0 }];
-	return zipSync(tree);
+var BATCH_BYTES = 4194304;
+/** Gathers bytes into a Blob a few megabytes at a time, so they leave the page's memory as they
+*  arrive. With `wipe`, each batch is zeroed once the Blob holds its copy. */
+var BlobBuilder = class {
+	wipe;
+	parts = [];
+	batch = [];
+	batchBytes = 0;
+	constructor(wipe = false) {
+		this.wipe = wipe;
+	}
+	push(bytes) {
+		if (bytes.length === 0) return;
+		this.batch.push(bytes);
+		this.batchBytes += bytes.length;
+		if (this.batchBytes >= BATCH_BYTES) this.flush();
+	}
+	finish(type = "") {
+		this.flush();
+		return new Blob(this.parts, { type });
+	}
+	flush() {
+		if (this.batch.length === 0) return;
+		this.parts.push(new Blob(this.batch));
+		if (this.wipe) for (const bytes of this.batch) bytes.fill(0);
+		this.batch = [];
+		this.batchBytes = 0;
+	}
+};
+/** A zip written as it goes. Already-compressed files (audio, photos) are stored, not deflated. */
+var ZipBuilder = class {
+	out = new BlobBuilder();
+	failures = [];
+	zip = new Zip((error, chunk) => {
+		if (error) this.failures.push(error);
+		else this.out.push(chunk);
+	});
+	add(path, data, compress) {
+		const file = compress ? new ZipDeflate(path, { level: 6 }) : new ZipPassThrough(path);
+		this.zip.add(file);
+		file.push(data, true);
+	}
+	finish() {
+		this.zip.end();
+		if (this.failures[0]) throw this.failures[0];
+		return this.out.finish("application/zip");
+	}
+};
+// src/core/manifest.ts
+var MANIFEST_PATH = "manifest.json";
+function parseManifest(bytes) {
+	if (!bytes) return null;
+	try {
+		const parsed = JSON.parse(new TextDecoder().decode(bytes));
+		return Array.isArray(parsed.entries) ? parsed : null;
+	} catch {
+		return null;
+	}
 }
+/** Reads each listed file once, one at a time, to check its size and checksum. */
+async function verifyManifest(entries) {
+	const problems = [];
+	const damagedPaths = /* @__PURE__ */ new Set();
+	const report = () => ({
+		ok: problems.length === 0,
+		problems,
+		damagedPaths
+	});
+	const manifestEntry = entries.get(MANIFEST_PATH);
+	if (!manifestEntry) {
+		problems.push({
+			kind: "manifest-missing",
+			path: MANIFEST_PATH
+		});
+		return {
+			manifest: null,
+			integrity: report()
+		};
+	}
+	const manifest = parseManifest(await readEntryOrNull(manifestEntry));
+	if (!manifest) {
+		problems.push({
+			kind: "manifest-unreadable",
+			path: MANIFEST_PATH
+		});
+		return {
+			manifest: null,
+			integrity: report()
+		};
+	}
+	const { manifest_hash: recorded, ...unsigned } = manifest;
+	if (recorded !== hash32(new TextEncoder().encode(JSON.stringify(unsigned)))) problems.push({
+		kind: "manifest-hash",
+		path: MANIFEST_PATH
+	});
+	const listed = /* @__PURE__ */ new Set();
+	for (const entry of manifest.entries) {
+		listed.add(entry.path);
+		const file = entries.get(entry.path);
+		if (!file) {
+			problems.push({
+				kind: "entry-missing",
+				path: entry.path
+			});
+			damagedPaths.add(entry.path);
+			continue;
+		}
+		const bytes = await readEntryOrNull(file);
+		if (!bytes) {
+			problems.push({
+				kind: "entry-checksum",
+				path: entry.path
+			});
+			damagedPaths.add(entry.path);
+		} else if (bytes.length !== entry.size) {
+			problems.push({
+				kind: "entry-size",
+				path: entry.path
+			});
+			damagedPaths.add(entry.path);
+		} else if (checksum(bytes) !== entry.checksum) {
+			problems.push({
+				kind: "entry-checksum",
+				path: entry.path
+			});
+			damagedPaths.add(entry.path);
+		}
+	}
+	for (const path of entries.keys()) if (path !== MANIFEST_PATH && !listed.has(path)) problems.push({
+		kind: "entry-unlisted",
+		path
+	});
+	return {
+		manifest,
+		integrity: report()
+	};
+}
+// src/core/sealed-stream.ts
+var STREAM_MAGIC = [
+	89,
+	87,
+	71,
+	66
+];
+var ONE_PIECE_MAGIC = [
+	89,
+	87,
+	71,
+	49
+];
+var STREAM_VERSION = 1;
+var MAGIC_BYTES = 4;
+var HEADER_BYTES$1 = 21;
+var FRAMING_BYTES$1 = 5;
+var TAG_BYTES$1 = 16;
+var FLAG_FINAL$1 = 1;
+/** The largest chunk a reader accepts (spec §5.2), so a damaged length can't ask for gigabytes. */
+var MAX_CHUNK_BYTES = 16777232;
+function startsWith$1(bytes, magic) {
+	return magic.every((byte, index) => bytes[index] === byte);
+}
+/** Bytes waiting to be framed, kept as the arrays they arrived in. */
+var ByteQueue = class {
+	parts = [];
+	length = 0;
+	push(bytes) {
+		this.parts.push(bytes);
+		this.length += bytes.length;
+	}
+	peek(count) {
+		const out = new Uint8Array(count);
+		let filled = 0;
+		for (const part of this.parts) {
+			if (filled === count) break;
+			const take = Math.min(count - filled, part.length);
+			out.set(part.subarray(0, take), filled);
+			filled += take;
+		}
+		return out;
+	}
+	take(count) {
+		const first = this.parts[0];
+		if (first && first.length >= count) {
+			const taken = first.subarray(0, count);
+			this.consume(count);
+			return taken;
+		}
+		const out = this.peek(count);
+		this.consume(count);
+		return out;
+	}
+	consume(count) {
+		this.length -= count;
+		let left = count;
+		while (left > 0) {
+			const first = this.parts[0];
+			if (first.length <= left) {
+				left -= first.length;
+				this.parts.shift();
+			} else {
+				this.parts[0] = first.subarray(left);
+				left = 0;
+			}
+		}
+	}
+};
+function afterFinal() {
+	return new ReaderError("damaged", "Data follows the final chunk of this backup.");
+}
+/** Opens the sealed inner zip (spec §5.2) as its bytes arrive: a `YWGB` header, then chunks sealed
+*  one by one, the last marked FINAL. Each chunk's plaintext goes to `onPlaintext` in order.
+*  `keyFor` runs when the first chunk arrives, so a stream this reader can't open is refused before
+*  the passphrase is stretched. */
+var SealedStreamOpener = class {
+	keyFor;
+	context;
+	onPlaintext;
+	queue = new ByteQueue();
+	key = null;
+	streamNonce = null;
+	chunkIndex = 0;
+	finished = false;
+	constructor(keyFor, context, onPlaintext) {
+		this.keyFor = keyFor;
+		this.context = context;
+		this.onPlaintext = onPlaintext;
+	}
+	push(bytes) {
+		if (bytes.length === 0) return;
+		if (this.finished) throw afterFinal();
+		this.queue.push(bytes);
+		if (!this.streamNonce && !this.readHeader()) return;
+		while (this.queue.length >= FRAMING_BYTES$1) {
+			const framing = this.queue.peek(FRAMING_BYTES$1);
+			const length = new DataView(framing.buffer).getUint32(0, true);
+			if (length < TAG_BYTES$1 || length > MAX_CHUNK_BYTES) throw new ReaderError("damaged", `Chunk ${this.chunkIndex} has a damaged length.`);
+			if (this.queue.length < FRAMING_BYTES$1 + length) return;
+			const isFinal = (framing[4] & FLAG_FINAL$1) !== 0;
+			this.queue.take(FRAMING_BYTES$1);
+			this.openChunk(this.queue.take(length), isFinal);
+			if (isFinal) {
+				this.finished = true;
+				if (this.queue.length > 0) throw afterFinal();
+				return;
+			}
+		}
+	}
+	/** Call once the last byte has arrived. */
+	finish() {
+		if (!this.streamNonce) throw new ReaderError("damaged", "The encrypted data is too short.");
+		if (!this.finished) throw new ReaderError("damaged", "This backup ends before its final chunk.");
+	}
+	/** False until the whole header has arrived. */
+	readHeader() {
+		if (this.queue.length >= MAGIC_BYTES) {
+			const magic = this.queue.peek(MAGIC_BYTES);
+			if (startsWith$1(magic, ONE_PIECE_MAGIC)) throw new ReaderError("not-a-backup", "Sealed in one piece, as the app did up to 1.0.0 (20). This reader opens only backups sealed in chunks.");
+			if (!startsWith$1(magic, STREAM_MAGIC)) throw new ReaderError("not-a-backup", "The encrypted data is not a YearWeGo stream.");
+		}
+		if (this.queue.length < HEADER_BYTES$1) return false;
+		const header = this.queue.take(HEADER_BYTES$1);
+		if (header[4] !== STREAM_VERSION) throw new ReaderError("unsupported-version", `Stream version ${header[4]}.`);
+		this.streamNonce = header.slice(5, 21);
+		return true;
+	}
+	openChunk(ciphertext, isFinal) {
+		const streamNonce = this.streamNonce;
+		this.key ??= this.keyFor();
+		const plaintext = open(this.key, chunkNonce(streamNonce, this.chunkIndex), ciphertext, aad.archiveChunk({
+			formatVersion: this.context.formatVersion,
+			saltBase64: this.context.saltBase64,
+			streamNonceHex: toHex(streamNonce),
+			chunkIndex: this.chunkIndex,
+			isFinal
+		}));
+		if (!plaintext) {
+			if (this.chunkIndex === 0) throw new ReaderError("wrong-passphrase");
+			throw new ReaderError("damaged", `Chunk ${this.chunkIndex} doesn’t match its seal.`);
+		}
+		this.chunkIndex += 1;
+		this.onPlaintext(plaintext);
+	}
+};
 var HEADER_SUFFIX = ".yearwego.header.json";
 var SEALED_SUFFIX = ".yearwego.data.encrypted";
+/** The header is a few hundred bytes; anything far larger isn't one. */
+var MAX_HEADER_BYTES = 65536;
+async function readHeaderEntry(entry) {
+	if (entry.size > MAX_HEADER_BYTES) throw new ReaderError("not-a-backup", "The header is too large.");
+	try {
+		return await entry.read();
+	} catch (error) {
+		throw asReaderError(error, "not-a-backup");
+	}
+}
+async function readHeaderFile(blob) {
+	if (blob.size > MAX_HEADER_BYTES) throw new ReaderError("not-a-backup", "The header is too large.");
+	return new Uint8Array(await blob.arrayBuffer());
+}
 /** One zip, or its two files after something unzipped it. */
-function locateArchiveParts(files) {
+async function locateArchiveParts(files) {
 	let headerBytes = null;
 	let sealed = null;
-	for (const file of files) if (isZip(file.bytes)) {
-		const entries = readZip(file.bytes, "not-a-backup");
-		headerBytes ??= findBySuffix(entries, HEADER_SUFFIX)?.[1] ?? null;
-		sealed ??= findBySuffix(entries, SEALED_SUFFIX)?.[1] ?? null;
-	} else if (file.name.endsWith(HEADER_SUFFIX) || file.name.endsWith(".json")) headerBytes ??= file.bytes;
-	else if (file.name.endsWith(SEALED_SUFFIX) || file.name.endsWith(".encrypted")) sealed ??= file.bytes;
+	for (const file of files) if (await isZip(file.blob)) {
+		const entries = await readZip(file.blob, "not-a-backup");
+		const headerEntry = findBySuffix(entries, HEADER_SUFFIX);
+		if (!headerBytes && headerEntry) headerBytes = await readHeaderEntry(headerEntry);
+		sealed ??= findBySuffix(entries, SEALED_SUFFIX);
+	} else if (file.name.endsWith(HEADER_SUFFIX) || file.name.endsWith(".json")) headerBytes ??= await readHeaderFile(file.blob);
+	else if (file.name.endsWith(SEALED_SUFFIX) || file.name.endsWith(".encrypted")) {
+		const blob = file.blob;
+		sealed ??= { stream: (onData) => streamBlob(blob, onData) };
+	}
 	if (!headerBytes || !sealed) throw new ReaderError("not-a-backup");
 	return {
 		header: parseHeader(headerBytes),
@@ -6168,20 +6771,21 @@ function parseHeader(bytes) {
 		kdfParams: parsed.kdfParams
 	};
 }
-function splitBlob(sealed) {
-	const split = splitPacked(sealed);
-	if (split.ok) return split.parts;
-	switch (split.reason) {
-		case "too-short": throw new ReaderError("damaged", "The encrypted data is too short.");
-		case "not-ours": throw new ReaderError("not-a-backup", "The encrypted data is not a YearWeGo blob.");
-		case "newer": throw new ReaderError("unsupported-version", `Blob version ${sealed[4]}.`);
-	}
+/** The inner zip, opened chunk by chunk into a Blob (spec §5.2). */
+async function openSealed(sealed, keyFor, header) {
+	const inner = new BlobBuilder(true);
+	const opener = new SealedStreamOpener(keyFor, {
+		formatVersion: header.backupFormatVersion,
+		saltBase64: header.salt
+	}, (bytes) => inner.push(bytes));
+	await sealed.stream((bytes) => opener.push(bytes));
+	opener.finish();
+	return inner.finish("application/zip");
 }
 async function unsealArchive(files, passphrase, onProgress = () => {}) {
 	await ready();
 	await onProgress("reading");
-	const { header, sealed } = locateArchiveParts(files);
-	const { nonce, ciphertext } = splitBlob(sealed);
+	const { header, sealed } = await locateArchiveParts(files);
 	let salt;
 	try {
 		salt = fromBase64UrlNoPadding(header.salt);
@@ -6190,21 +6794,22 @@ async function unsealArchive(files, passphrase, onProgress = () => {}) {
 	}
 	await onProgress("unlocking-backup");
 	const usedPassphrase = normalizePassphrase(passphrase);
-	let inner = null;
-	let key = null;
+	let inner;
+	const derived = [];
 	try {
-		key = deriveKey(usedPassphrase, salt, header.kdfParams);
-		inner = open(key, nonce, ciphertext, aad.archive(header.backupFormatVersion, header.salt));
+		inner = await openSealed(sealed, () => {
+			const key = deriveKey(usedPassphrase, salt, header.kdfParams);
+			derived.push(key);
+			return key;
+		}, header);
 	} catch (error) {
-		if (isOutOfMemory(error)) throw new ReaderError("out-of-memory");
-		throw error;
+		throw asReaderError(error, "damaged");
 	} finally {
-		wipe(key);
+		for (const key of derived) wipe(key);
 	}
-	if (!inner) throw new ReaderError("wrong-passphrase");
 	await onProgress("checking");
-	const entries = readZip(inner, "damaged");
-	const { manifest, integrity } = verifyManifest(entries);
+	const entries = await readZip(inner, "damaged");
+	const { manifest, integrity } = await verifyManifest(entries);
 	return {
 		header,
 		manifest,
@@ -6231,7 +6836,6 @@ var HEADER_BYTES = 27;
 var FRAMING_BYTES = 5;
 var FLAG_FINAL = 1;
 var TAG_BYTES = 16;
-var FILE_NONCE_BYTES = 16;
 var SAMPLES_PER_AAC_FRAME = 1024;
 function startsWith(bytes, magic) {
 	return magic.every((byte, index) => bytes[index] === byte);
@@ -6244,12 +6848,6 @@ function concat(parts) {
 		offset += part.length;
 	}
 	return out;
-}
-function chunkNonce(fileNonce, index) {
-	const nonce = /* @__PURE__ */ new Uint8Array(24);
-	nonce.set(fileNonce, 0);
-	new DataView(nonce.buffer).setBigUint64(FILE_NONCE_BYTES, BigInt(index), true);
-	return nonce;
 }
 function countAdtsFrames(audio) {
 	let count = 0;
@@ -6686,44 +7284,29 @@ function entryMarkdown(entry, recordingFile) {
 	else if (!entry.typed) lines.push("", "_The recording couldn’t be opened._");
 	return lines.join("\n");
 }
-function buildExport(source) {
+/** Recordings and photos go in first, one at a time, then the Markdown and JSON that name them. */
+async function buildExport(source) {
 	const plan = planFileNames(source.aims, source.days);
-	const files = [];
+	const zip = new ZipBuilder();
 	const written = /* @__PURE__ */ new Map();
 	const allEntries = [...source.aims.map((aim) => aim.entry), ...source.days.flatMap((day) => [day.intention, day.answer].filter((entry) => !!entry))];
 	for (const entry of allEntries) {
 		const base = plan.get(entry.recordingId);
 		if (!base) continue;
-		const audio = source.decryptAudio(entry);
+		const audio = await source.decryptAudio(entry);
 		if (!audio || audio.bytes.length === 0) continue;
 		const path = `${base}.${audio.extension}`;
-		files.push({
-			path,
-			data: audio.bytes,
-			compress: false
-		});
+		zip.add(path, audio.bytes, false);
 		written.set(entry.recordingId, path);
 	}
 	for (const [id, photo] of planPhotos(source.aims)) {
-		files.push({
-			path: photo.path,
-			data: photo.jpeg,
-			compress: false
-		});
+		zip.add(photo.path, photo.jpeg, false);
 		written.set(id, photo.path);
 	}
-	const markdown = buildMarkdown(source, written);
-	const json = buildJson(source, written);
-	files.unshift({
-		path: "logbook.md",
-		data: new TextEncoder().encode(markdown),
-		compress: true
-	}, {
-		path: "logbook.json",
-		data: new TextEncoder().encode(json),
-		compress: true
-	});
-	return writeZip(files);
+	const encoder = new TextEncoder();
+	zip.add("logbook.md", encoder.encode(buildMarkdown(source, written)), true);
+	zip.add("logbook.json", encoder.encode(buildJson(source, written)), true);
+	return zip.finish();
 }
 /** The first is the one the app was working on; from 2026-11-20 others can be open beside it. */
 function aimLabel(aim, index) {
@@ -6945,7 +7528,7 @@ var KeyRing = class {
 // src/core/photos.ts
 var unit = (value) => value === null ? .5 : Math.min(1, Math.max(0, value));
 /** Archives from 2026-12-03 (spec §8.3): each photo is one `YWG1` file under its own key. */
-function readPhotos(db, keys, innerEntries) {
+function readPhotos(db, keys, photoFiles) {
 	const photos = {
 		journeys: /* @__PURE__ */ new Map(),
 		milestones: /* @__PURE__ */ new Map()
@@ -6968,7 +7551,7 @@ function readPhotos(db, keys, innerEntries) {
 			height: asNumber(row.height),
 			focusX: unit(asNumber(row.focus_x)),
 			focusY: unit(asNumber(row.focus_y)),
-			jpeg: openPhoto(keys, innerEntries.get(`photos/${src.split("/").pop()}`), id, keyId)
+			jpeg: openPhoto(keys, photoFiles.get(`photos/${src.split("/").pop()}`), id, keyId)
 		};
 		if (milestoneId) photos.milestones.set(milestoneId, photo);
 		else if (journeyId) photos.journeys.set(journeyId, photo);
@@ -7100,12 +7683,12 @@ var LogbookBuilder = class {
 	entries;
 	withTranscripts;
 	photos;
-	constructor(db, keys, innerEntries) {
+	constructor(db, keys, innerEntries, photoFiles) {
 		this.db = db;
 		this.keys = keys;
 		this.entries = innerEntries;
 		this.withTranscripts = db.hasTable("transcripts");
-		this.photos = readPhotos(db, keys, innerEntries);
+		this.photos = readPhotos(db, keys, photoFiles);
 	}
 	transcriptJoin() {
 		return this.withTranscripts ? "LEFT JOIN transcripts t ON t.recording_id = r.id" : "";
@@ -7278,13 +7861,25 @@ function outcomeFor(didGoal, status) {
 	return "no-answer";
 }
 // src/core/index.ts
+/** Photos are few and small, and the Logbook shows them all, so they're read up front. */
+async function readPhotoFiles(entries) {
+	const files = /* @__PURE__ */ new Map();
+	for (const [path, entry] of entries) {
+		if (!path.startsWith("photos/")) continue;
+		const bytes = await readEntryOrNull(entry);
+		if (bytes) files.set(path, bytes);
+	}
+	return files;
+}
 /** Second step: open the database and unlock the words. `passphrase` defaults to the one that
 *  opened the archive; pass an earlier one when this throws `earlier-passphrase-needed`. */
 async function unlockBackup(archive, { loadSql, passphrase = archive.passphrase, onProgress = () => {} }) {
 	await onProgress("opening-database");
 	const databasePath = archive.manifest?.database?.filename ?? [...archive.entries.keys()].find((path) => path.endsWith(".yearwego.backup.db")) ?? null;
-	const databaseBytes = databasePath ? archive.entries.get(databasePath) : void 0;
-	if (!databaseBytes) throw new ReaderError("damaged", "The backup has no database.");
+	const databaseEntry = databasePath ? archive.entries.get(databasePath) : void 0;
+	if (!databaseEntry) throw new ReaderError("damaged", "The backup has no database.");
+	const databaseBytes = await readEntryOrNull(databaseEntry);
+	if (!databaseBytes) throw new ReaderError("damaged", "The backup’s database can’t be read.");
 	const db = await BackupDatabase.open(loadSql, databaseBytes);
 	await onProgress("unlocking-words");
 	let rootKey;
@@ -7296,15 +7891,16 @@ async function unlockBackup(archive, { loadSql, passphrase = archive.passphrase,
 	}
 	await onProgress("reading-words");
 	const keys = new KeyRing(db, rootKey);
-	const builder = new LogbookBuilder(db, keys, archive.entries);
+	const builder = new LogbookBuilder(db, keys, archive.entries, await readPhotoFiles(archive.entries));
 	const aims = builder.aims();
 	const days = builder.days();
-	const decryptAudio = (entry) => {
+	const decryptAudio = async (entry) => {
 		if (!entry.audioPath) return {
 			ok: false,
 			reason: "not-ours"
 		};
-		const bytes = archive.entries.get(entry.audioPath);
+		const file = archive.entries.get(entry.audioPath);
+		const bytes = file ? await readEntryOrNull(file) : null;
 		const key = keys.dataKey(entry.cryptoKeyId);
 		if (!bytes || !key) return {
 			ok: false,
@@ -7335,8 +7931,8 @@ async function unlockBackup(archive, { loadSql, passphrase = archive.passphrase,
 			aims,
 			days,
 			problems: archive.integrity.problems,
-			decryptAudio: (entry) => {
-				const result = decryptAudio(entry);
+			decryptAudio: async (entry) => {
+				const result = await decryptAudio(entry);
 				return result.ok ? result.audio : null;
 			}
 		}),
@@ -10004,11 +10600,12 @@ function clearBlobUrls() {
 	stopPlayback = null;
 	for (const url of blobUrls.splice(0)) URL.revokeObjectURL(url);
 }
-async function readFiles(list) {
-	return Promise.all([...list].map(async (file) => ({
+/** Each file is read a slice at a time as it opens, never loaded whole. */
+function readFiles(list) {
+	return [...list].map((file) => ({
 		name: file.name,
-		bytes: new Uint8Array(await file.arrayBuffer())
-	})));
+		blob: file
+	}));
 }
 function shortDate(ms) {
 	const date = new Date(ms);
@@ -10240,7 +10837,7 @@ function renderStart() {
 		panel.append(progress.view);
 		showOpening();
 		try {
-			await unlockAndShow(await unsealArchive(await readFiles(fileInput.files), passphrase.input.value, progress.onProgress), void 0, progress, panel);
+			await unlockAndShow(await unsealArchive(readFiles(fileInput.files), passphrase.input.value, progress.onProgress), void 0, progress, panel);
 		} catch (caught) {
 			progress.view.remove();
 			form.hidden = false;
@@ -10364,12 +10961,21 @@ function playerFor(backup, entry, label) {
 			type: "button",
 			"aria-label": length ? `Play ${label}, ${length}` : `Play ${label}`
 		}, h("span", { class: "play-chip-circle" }, icon("play")));
-		button.addEventListener("click", () => openPlayer());
+		button.addEventListener("click", () => {
+			button.disabled = true;
+			openPlayer();
+		});
 		container.replaceChildren(h("div", { class: "play-chip" }, button, length ? h("span", { class: "duration" }, length) : null));
 		return button;
 	};
-	const openPlayer = () => {
-		const result = backup.decryptAudio(entry);
+	const openPlayer = async () => {
+		let result;
+		try {
+			result = await backup.decryptAudio(entry);
+		} catch (caught) {
+			container.replaceChildren(h("p", { class: "meta" }, messageFor(caught)));
+			return;
+		}
 		if (!result.ok) {
 			container.replaceChildren(h("p", { class: "meta" }, "This recording is damaged and can’t be played."));
 			return;
@@ -10554,8 +11160,7 @@ function renderLogbook(backup) {
 		status.textContent = "Putting your recordings and words into one file…";
 		await nextPaint();
 		try {
-			const zip = backup.exportAll();
-			const url = URL.createObjectURL(new Blob([zip], { type: "application/zip" }));
+			const url = URL.createObjectURL(await backup.exportAll());
 			const stamp = backup.info.createdAt ? localDate(Date.parse(backup.info.createdAt)) : localDate(Date.now());
 			const link = h("a", {
 				href: url,

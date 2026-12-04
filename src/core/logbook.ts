@@ -4,6 +4,7 @@ import { aad, open, sealedParts, splitPacked, unpadText } from './crypto';
 import { asBytes, asNumber, asString, type BackupDatabase, type Row } from './database';
 import type { KeyRing } from './keys';
 import { checkInQuestionFor, questionFor } from './prompts';
+import type { ZipEntries } from './zip';
 
 export type EntryKind = 'intention' | 'answer' | 'aim';
 
@@ -107,16 +108,21 @@ function journeySelect(db: BackupDatabase): string | null {
 export class LogbookBuilder {
   private readonly db: BackupDatabase;
   private readonly keys: KeyRing;
-  private readonly entries: Map<string, Uint8Array>;
+  private readonly entries: ZipEntries;
   private readonly withTranscripts: boolean;
   readonly photos: Photos;
 
-  constructor(db: BackupDatabase, keys: KeyRing, innerEntries: Map<string, Uint8Array>) {
+  constructor(
+    db: BackupDatabase,
+    keys: KeyRing,
+    innerEntries: ZipEntries,
+    photoFiles: ReadonlyMap<string, Uint8Array>,
+  ) {
     this.db = db;
     this.keys = keys;
     this.entries = innerEntries;
     this.withTranscripts = db.hasTable('transcripts');
-    this.photos = readPhotos(db, keys, innerEntries);
+    this.photos = readPhotos(db, keys, photoFiles);
   }
 
   private transcriptJoin(): string {

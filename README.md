@@ -26,7 +26,7 @@ If your backup was made before October 2, 2026, right after you replaced a lost 
 
 The SHA-256 of `dist/yearwego-reader.html` for this version is:
 
-<!-- sha256 -->`9ed5bf71d08afd9c2e787e1d8651610a7fe22e3f2274642841a8de862486ab32`<!-- /sha256 -->
+<!-- sha256 -->`cb42dbb53148dcac1725e1797312028e8e0c74c9d338bbb323c03970e9be9091`<!-- /sha256 -->
 
 On a Mac or Linux: `shasum -a 256 yearwego-reader.html`. On Windows: `certutil -hashfile yearwego-reader.html SHA256`.
 
@@ -35,7 +35,7 @@ On a Mac or Linux: `shasum -a 256 yearwego-reader.html`. On Windows: `certutil -
 You don’t have to take our word for any of this. Everything the page does can be checked.
 
 - **Read the code.** `src/` is about 3,100 lines of TypeScript and 1,200 lines of CSS.
-  - `src/core/` (about 2,100 lines) is the reader itself, with no DOM: open the archive, check the manifest, unlock the keys, read the database, decrypt words, audio, and cover photos, and build the export.
+  - `src/core/` (about 2,600 lines) is the reader itself, with no DOM: open the archive, check the manifest, unlock the keys, read the database, decrypt words, audio, and cover photos, and build the export.
   - `src/ui/` (about 1,050 lines) is the one page: the form, the opening steps, your Logbook, the players, the theme switch, and the download. `src/ui/icons.ts` holds the wordmark and the Lucide icons as SVG path data.
   - The built page carries this code unminified, with its names and layout, so what you read in `src/` is what you’ll find in the file.
 - **Rebuild it.** `npm ci && npm run build` makes a byte-for-byte identical `dist/yearwego-reader.html`, with the SHA-256 above.
@@ -80,7 +80,7 @@ npm run verify -- dist/yearwego-reader.html   # checks a built page; add --rebui
 - `src/core/` is the reader itself and `src/ui/` the one page (see **How to audit**).
 - `scripts/` builds the page: license notices, the WebAssembly table, and `verify`.
 - `tests/` runs the core in Node against `spec/vectors.json` and the archives in `fixtures/`.
-- `fixtures/` holds golden archives made by the app’s own backup code with made-up entries and the passphrase `TEST`. They contain no one’s real data. `golden-separate-nonces` comes from the app up to 1.0.0 (13), before each sealed value’s nonce moved into the value itself (spec §10.5); the others are current.
+- `fixtures/` holds golden archives made by the app’s own backup code with made-up entries and the passphrase `TEST`. They contain no one’s real data. `golden-separate-nonces` holds a database from the app up to 1.0.0 (13), before each sealed value’s nonce moved into the value itself (spec §10.5), sealed again in chunks on 2026-12-03 (spec §5.2); the others are current.
 - `netlify.toml` publishes the committed `dist/` to reader.yearwego.com as is, with no build on Netlify. To update the live page, rebuild and commit `dist/`.
 - Every pull request runs the type check, the tests, and `verify --rebuild` on a clean checkout (`.github/workflows/ci.yml`), so a committed page that a fresh build doesn’t reproduce fails the check.
 

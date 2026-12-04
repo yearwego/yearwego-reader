@@ -15,10 +15,36 @@
       "algorithm": 2
     },
     "key_hex": "6c2ea79d1436cd1e5826b057ea8f112724ca7a2e95f764f41ba67bde367bd7c0",
-    "aad": "v1|backup.archive|1|EBESExQVFhcYGRobHB0eHw",
-    "nonce_hex": "202122232425262728292a2b2c2d2e2f3031323334353637",
+    "stream_nonce_hex": "202122232425262728292a2b2c2d2e2f",
+    "header_hex": "5957474201202122232425262728292a2b2c2d2e2f",
+    "chunks": [
+      {
+        "index": 0,
+        "final": false,
+        "plaintext_hex": "504b207374616e642d696e20666f722074686520696e6e65",
+        "nonce_hex": "202122232425262728292a2b2c2d2e2f0000000000000000",
+        "aad": "v1|backup.archive.chunk|1|EBESExQVFhcYGRobHB0eHw|202122232425262728292a2b2c2d2e2f|0|more",
+        "framed_hex": "2800000000401a8c1ce8726d35ac94c0c977ce60deac3903322637714b5e10accc9b47f6dae4c11f916916e0ea"
+      },
+      {
+        "index": 1,
+        "final": false,
+        "plaintext_hex": "72207a69703b20616e79206279746573207365616c207468",
+        "nonce_hex": "202122232425262728292a2b2c2d2e2f0100000000000000",
+        "aad": "v1|backup.archive.chunk|1|EBESExQVFhcYGRobHB0eHw|202122232425262728292a2b2c2d2e2f|1|more",
+        "framed_hex": "28000000001c613448ed86dddbc817ec1f6605b66dcca959a2ec095fe8590affc2ab3c231aed9e3deb44289d6b"
+      },
+      {
+        "index": 2,
+        "final": true,
+        "plaintext_hex": "652073616d65207761792e",
+        "nonce_hex": "202122232425262728292a2b2c2d2e2f0200000000000000",
+        "aad": "v1|backup.archive.chunk|1|EBESExQVFhcYGRobHB0eHw|202122232425262728292a2b2c2d2e2f|2|final",
+        "framed_hex": "1b00000001f60f2bb64093ba89dc4291aa8636d8f15ed80aee3c13c23cad5546"
+      }
+    ],
     "plaintext_hex": "504b207374616e642d696e20666f722074686520696e6e6572207a69703b20616e79206279746573207365616c207468652073616d65207761792e",
-    "sealed_hex": "5957473101202122232425262728292a2b2c2d2e2f3031323334353637c7aef7297384ad3c5e68dd9dc0c637926b00c378e5d0f1393e8698e3efedc13be35dc629789ebf6bfc91caf71a00fa072b224c39127a00fa5a17ea6b220e5e338b17c0f925aef79d587ec5"
+    "sealed_hex": "5957474201202122232425262728292a2b2c2d2e2f2800000000401a8c1ce8726d35ac94c0c977ce60deac3903322637714b5e10accc9b47f6dae4c11f916916e0ea28000000001c613448ed86dddbc817ec1f6605b66dcca959a2ec095fe8590affc2ab3c231aed9e3deb44289d6b1b00000001f60f2bb64093ba89dc4291aa8636d8f15ed80aee3c13c23cad5546"
   },
   "key_backup": {
     "crypto_key_id": "019a3000-0000-7000-8000-000000000001",

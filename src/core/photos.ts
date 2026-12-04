@@ -27,7 +27,7 @@ const unit = (value: number | null) => (value === null ? 0.5 : Math.min(1, Math.
 export function readPhotos(
   db: BackupDatabase,
   keys: KeyRing,
-  innerEntries: Map<string, Uint8Array>,
+  photoFiles: ReadonlyMap<string, Uint8Array>,
 ): Photos {
   const photos: Photos = { journeys: new Map(), milestones: new Map() };
   if (!db.hasTable('photos')) return photos;
@@ -50,7 +50,7 @@ export function readPhotos(
       height: asNumber(row.height),
       focusX: unit(asNumber(row.focus_x)),
       focusY: unit(asNumber(row.focus_y)),
-      jpeg: openPhoto(keys, innerEntries.get(`photos/${src.split('/').pop()}`), id, keyId),
+      jpeg: openPhoto(keys, photoFiles.get(`photos/${src.split('/').pop()}`), id, keyId),
     };
     if (milestoneId) photos.milestones.set(milestoneId, photo);
     else if (journeyId) photos.journeys.set(journeyId, photo);

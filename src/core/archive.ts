@@ -1,26 +1,38 @@
 import {
-  aad,
   deriveKey,
   fromBase64UrlNoPadding,
   isSupportedKdf,
-  open,
   normalizePassphrase,
   ready,
-  splitPacked,
   wipe,
   type KdfParams,
-  type PackedParts,
 } from './crypto';
-import { isOutOfMemory, ReaderError } from './errors';
+import { ReaderError } from './errors';
 import { verifyManifest, type IntegrityReport, type Manifest } from './manifest';
-import { findBySuffix, isZip, readZip, type ZipEntries } from './zip';
+import { SealedStreamOpener } from './sealed-stream';
+import {
+  asReaderError,
+  BlobBuilder,
+  findBySuffix,
+  isZip,
+  readZip,
+  streamBlob,
+  type ZipEntries,
+  type ZipEntry,
+} from './zip';
 
 export const BACKUP_FORMAT_VERSION = 1;
 
 const HEADER_SUFFIX = '.yearwego.header.json';
 const SEALED_SUFFIX = '.yearwego.data.encrypted';
+/** The header is a few hundred bytes; anything far larger isn't one. */
+const MAX_HEADER_BYTES = 64 * 1024;
 
-export type ArchiveFile = { name: string; bytes: Uint8Array };
+/** A chosen file. A `File` is a `Blob`, read a slice at a time, never whole. */
+export type ArchiveFile = { name: string; blob: Blob };
+
+/** The sealed inner zip: a zip entry, or a loose file. */
+type SealedSource = { stream: (onData: (bytes: Uint8Array) => void) => Promise<void> };
 
 export type BackupHeader = {
   salt: string;
@@ -49,23 +61,39 @@ export type UnsealedArchive = {
   passphrase: string;
 };
 
+async function readHeaderEntry(entry: ZipEntry): Promise<Uint8Array> {
+  if (entry.size > MAX_HEADER_BYTES) throw new ReaderError('not-a-backup', 'The header is too large.');
+  try {
+    return await entry.read();
+  } catch (error) {
+    throw asReaderError(error, 'not-a-backup');
+  }
+}
+
+async function readHeaderFile(blob: Blob): Promise<Uint8Array> {
+  if (blob.size > MAX_HEADER_BYTES) throw new ReaderError('not-a-backup', 'The header is too large.');
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
 /** One zip, or its two files after something unzipped it. */
-export function locateArchiveParts(files: ArchiveFile[]): {
+export async function locateArchiveParts(files: ArchiveFile[]): Promise<{
   header: BackupHeader;
-  sealed: Uint8Array;
-} {
+  sealed: SealedSource;
+}> {
   let headerBytes: Uint8Array | null = null;
-  let sealed: Uint8Array | null = null;
+  let sealed: SealedSource | null = null;
 
   for (const file of files) {
-    if (isZip(file.bytes)) {
-      const entries = readZip(file.bytes, 'not-a-backup');
-      headerBytes ??= findBySuffix(entries, HEADER_SUFFIX)?.[1] ?? null;
-      sealed ??= findBySuffix(entries, SEALED_SUFFIX)?.[1] ?? null;
+    if (await isZip(file.blob)) {
+      const entries = await readZip(file.blob, 'not-a-backup');
+      const headerEntry = findBySuffix(entries, HEADER_SUFFIX);
+      if (!headerBytes && headerEntry) headerBytes = await readHeaderEntry(headerEntry);
+      sealed ??= findBySuffix(entries, SEALED_SUFFIX);
     } else if (file.name.endsWith(HEADER_SUFFIX) || file.name.endsWith('.json')) {
-      headerBytes ??= file.bytes;
+      headerBytes ??= await readHeaderFile(file.blob);
     } else if (file.name.endsWith(SEALED_SUFFIX) || file.name.endsWith('.encrypted')) {
-      sealed ??= file.bytes;
+      const blob = file.blob;
+      sealed ??= { stream: (onData) => streamBlob(blob, onData) };
     }
   }
 
@@ -93,17 +121,21 @@ export function parseHeader(bytes: Uint8Array): BackupHeader {
   return { salt: parsed.salt, backupFormatVersion: version, kdfParams: parsed.kdfParams };
 }
 
-function splitBlob(sealed: Uint8Array): PackedParts {
-  const split = splitPacked(sealed);
-  if (split.ok) return split.parts;
-  switch (split.reason) {
-    case 'too-short':
-      throw new ReaderError('damaged', 'The encrypted data is too short.');
-    case 'not-ours':
-      throw new ReaderError('not-a-backup', 'The encrypted data is not a YearWeGo blob.');
-    case 'newer':
-      throw new ReaderError('unsupported-version', `Blob version ${sealed[4]}.`);
-  }
+/** The inner zip, opened chunk by chunk into a Blob (spec §5.2). */
+async function openSealed(
+  sealed: SealedSource,
+  keyFor: () => Uint8Array,
+  header: BackupHeader,
+): Promise<Blob> {
+  const inner = new BlobBuilder(true);
+  const opener = new SealedStreamOpener(
+    keyFor,
+    { formatVersion: header.backupFormatVersion, saltBase64: header.salt },
+    (bytes) => inner.push(bytes),
+  );
+  await sealed.stream((bytes) => opener.push(bytes));
+  opener.finish();
+  return inner.finish('application/zip');
 }
 
 export async function unsealArchive(
@@ -113,8 +145,7 @@ export async function unsealArchive(
 ): Promise<UnsealedArchive> {
   await ready();
   await onProgress('reading');
-  const { header, sealed } = locateArchiveParts(files);
-  const { nonce, ciphertext } = splitBlob(sealed);
+  const { header, sealed } = await locateArchiveParts(files);
 
   let salt: Uint8Array;
   try {
@@ -125,21 +156,26 @@ export async function unsealArchive(
 
   await onProgress('unlocking-backup');
   const usedPassphrase = normalizePassphrase(passphrase);
-  let inner: Uint8Array | null = null;
-  let key: Uint8Array | null = null;
+  let inner: Blob;
+  const derived: Uint8Array[] = [];
   try {
-    key = deriveKey(usedPassphrase, salt, header.kdfParams);
-    inner = open(key, nonce, ciphertext, aad.archive(header.backupFormatVersion, header.salt));
+    inner = await openSealed(
+      sealed,
+      () => {
+        const key = deriveKey(usedPassphrase, salt, header.kdfParams);
+        derived.push(key);
+        return key;
+      },
+      header,
+    );
   } catch (error) {
-    if (isOutOfMemory(error)) throw new ReaderError('out-of-memory');
-    throw error;
+    throw asReaderError(error, 'damaged');
   } finally {
-    wipe(key);
+    for (const key of derived) wipe(key);
   }
-  if (!inner) throw new ReaderError('wrong-passphrase');
 
   await onProgress('checking');
-  const entries = readZip(inner, 'damaged');
-  const { manifest, integrity } = verifyManifest(entries);
+  const entries = await readZip(inner, 'damaged');
+  const { manifest, integrity } = await verifyManifest(entries);
   return { header, manifest, entries, integrity, passphrase: usedPassphrase };
 }
