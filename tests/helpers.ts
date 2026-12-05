@@ -6,6 +6,7 @@ import sodium from 'libsodium-wrappers-sumo';
 import initSqlJs from 'sql.js';
 import type { ArchiveFile, OpenedBackup, SqlLoader, UnsealedArchive } from '../src/core';
 import { aad, chunkNonce, deriveKey, fromBase64UrlNoPadding } from '../src/core/crypto';
+import { SealedStreamOpener } from '../src/core/sealed-stream';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -35,6 +36,8 @@ export const GOLDEN = 'golden.yearwego.backup.zip';
 export const GOLDEN_COUNTS = 'golden-counts.yearwego.backup.zip';
 /** From 2026-12-03: a journey's photo and a milestone's own (spec §8.3). */
 export const GOLDEN_PHOTOS = 'golden-photos.yearwego.backup.zip';
+/** From 2026-12-04: the photos archive, zipped as the Android app zips it (spec §5). */
+export const GOLDEN_ANDROID = 'golden-android.yearwego.backup.zip';
 
 const PASSPHRASE = 'test';
 
@@ -47,6 +50,22 @@ export async function innerFiles(archive: UnsealedArchive): Promise<Record<strin
 
 export function archiveKey(archive: UnsealedArchive, passphrase = PASSPHRASE): Uint8Array {
   return deriveKey(passphrase, fromBase64UrlNoPadding(archive.header.salt), archive.header.kdfParams);
+}
+
+/** The backup `name`'s inner zip, unsealed whole, for a test of its layout: the reader skips the
+ *  entries that tell the zips apart. */
+export function innerZipOf(name: string, archive: UnsealedArchive): Uint8Array {
+  const outer = unzipSync(fixtureBytes(name));
+  const sealed = Object.entries(outer).find(([entry]) => entry.endsWith('.yearwego.data.encrypted'))![1];
+  const parts: Uint8Array[] = [];
+  const opener = new SealedStreamOpener(
+    () => archiveKey(archive),
+    { formatVersion: archive.header.backupFormatVersion, saltBase64: archive.header.salt },
+    (bytes) => parts.push(bytes.slice()),
+  );
+  opener.push(sealed);
+  opener.finish();
+  return concat(parts);
 }
 
 export function concat(parts: Uint8Array[]): Uint8Array {
