@@ -24,7 +24,7 @@ If something unzipped your backup into two files (`….yearwego.header.json` and
 
 The SHA-256 of `dist/yearwego-reader.html` for this version is:
 
-<!-- sha256 -->`942d30d2fd4f034bef2f5e0633475b78fdd206e7ebaad805f34a31731009099b`<!-- /sha256 -->
+<!-- sha256 -->`d1d8af3a99b25ed39268cf8ddbdf40eb9fc8908b0894af63f74660ee8ce0ca9e`<!-- /sha256 -->
 
 On a Mac or Linux: `shasum -a 256 yearwego-reader.html`. On Windows: `certutil -hashfile yearwego-reader.html SHA256`.
 

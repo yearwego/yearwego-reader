@@ -5093,6 +5093,7 @@ var aad = {
 	measureName: (measureId) => `v1|measure.name|${measureId}`,
 	measureUnitLabel: (measureId) => `v1|measure.unit_label|${measureId}`,
 	measureEntryValue: (measureEntryId) => `v1|measure_entry.value|${measureEntryId}`,
+	measureEntryNote: (measureEntryId) => `v1|measure_entry.note|${measureEntryId}`,
 	milestoneMeasureTarget: (milestoneMeasureId) => `v1|milestone_measure.target_total|${milestoneMeasureId}`,
 	milestoneMeasureBaseline: (milestoneMeasureId) => `v1|milestone_measure.baseline|${milestoneMeasureId}`
 };
@@ -7010,6 +7011,9 @@ function openNumber(key, packed, aadText) {
 	const value = Number(text);
 	return Number.isFinite(value) ? value : null;
 }
+function goalEachOf(period) {
+	return period === "week" || period === "month" ? period : null;
+}
 /** Every milestone's counts, by milestone id. */
 function readCounts(db, keys, milestones, now = Date.now()) {
 	const result = /* @__PURE__ */ new Map();
@@ -7020,24 +7024,25 @@ function readCounts(db, keys, milestones, now = Date.now()) {
 		const keyId = asString(row.crypto_key_id);
 		if (id && keyId) keyOf.set(id, keyId);
 	}
-	for (const row of db.all("SELECT id, measure_id, encrypted_value, day, session_id, created_at FROM measure_entries ORDER BY day, created_at, id")) {
+	for (const row of db.all("SELECT * FROM measure_entries ORDER BY day, created_at, id")) {
 		const id = asString(row.id) ?? "";
 		const measureId = asString(row.measure_id) ?? "";
 		const key = keys.dataKey(keyOf.get(measureId) ?? "");
+		const noteBytes = asBytes(row.encrypted_note);
+		const note = noteBytes ? openText(key, noteBytes, aad.measureEntryNote(id)) : null;
 		const list = entriesByMeasure.get(measureId) ?? [];
 		list.push({
 			day: asString(row.day) ?? "",
 			createdAt: asNumber(row.created_at) ?? 0,
 			value: openNumber(key, asBytes(row.encrypted_value), aad.measureEntryValue(id)),
-			fromCheckIn: asString(row.session_id) !== null
+			fromCheckIn: asString(row.session_id) !== null,
+			note,
+			noteUnreadable: noteBytes !== null && note === null
 		});
 		entriesByMeasure.set(measureId, list);
 	}
 	const byId = new Map(milestones.map((milestone) => [milestone.id, milestone]));
-	for (const row of db.all(`SELECT mm.id AS id, mm.milestone_id AS milestone_id, mm.measure_id AS measure_id,
-            mm.aggregation AS aggregation, mm.encrypted_target_total AS encrypted_target_total,
-            mm.encrypted_baseline AS encrypted_baseline, mm.baseline_day AS baseline_day,
-            m.encrypted_name AS encrypted_name, m.format AS format, m.unit AS unit,
+	for (const row of db.all(`SELECT mm.*, m.encrypted_name AS encrypted_name, m.format AS format, m.unit AS unit,
             m.encrypted_unit_label AS encrypted_unit_label, m.crypto_key_id AS crypto_key_id
      FROM milestone_measures mm JOIN measures m ON m.id = mm.measure_id
      ORDER BY mm.position IS NULL, mm.position, mm.created_at, mm.id`)) {
@@ -7060,7 +7065,8 @@ function readCounts(db, keys, milestones, now = Date.now()) {
 		const entries = inWindow.flatMap((entry) => entry.value === null ? [] : [{
 			day: entry.day,
 			value: entry.value,
-			fromCheckIn: entry.fromCheckIn
+			fromCheckIn: entry.fromCheckIn,
+			note: entry.note
 		}]);
 		const kind = asString(row.aggregation) === "latest" ? "check" : "add";
 		const format = asString(row.format) ?? "number";
@@ -7079,12 +7085,13 @@ function readCounts(db, keys, milestones, now = Date.now()) {
 			unit: asString(row.unit),
 			unitLabel,
 			goal,
+			goalEach: kind === "add" ? goalEachOf(asString(row.goal_period)) : null,
 			baseline,
 			baselineDay,
 			entries,
 			total,
 			start,
-			unreadable: name === null || labelBytes !== null && unitLabel === null || targetBytes !== null && goal === null || baselineBytes !== null && baseline === null || inWindow.some((entry) => entry.value === null)
+			unreadable: name === null || labelBytes !== null && unitLabel === null || targetBytes !== null && goal === null || baselineBytes !== null && baseline === null || inWindow.some((entry) => entry.value === null || entry.noteUnreadable)
 		});
 		result.set(milestone.id, list);
 	}
@@ -7138,7 +7145,7 @@ function countValue(count, value) {
 	}
 }
 /** One line for a count: “Books · 26 so far · goal 24”, “Mile time · 9:48 latest · started 11:22 ·
-*  goal 7:30”. */
+*  goal 7:30”, “Dinners · 3 so far · goal 1 each month”. */
 function countLine(count) {
 	const parts = [count.name ?? "A count that couldn’t be read"];
 	if (count.kind === "add") parts.push(`${countValue(count, count.total ?? 0)} so far`);
@@ -7146,7 +7153,10 @@ function countLine(count) {
 		parts.push(count.total === null ? "no reading yet" : `${countValue(count, count.total)} latest`);
 		if (count.start !== null) parts.push(`started ${countValue(count, count.start)}`);
 	}
-	if (count.goal !== null) parts.push(`goal ${countValue(count, count.goal)}`);
+	if (count.goal !== null) {
+		const each = count.goalEach ? ` each ${count.goalEach}` : "";
+		parts.push(`goal ${countValue(count, count.goal)}${each}`);
+	}
 	return parts.join(" · ");
 }
 // src/core/prompts.ts
@@ -7337,7 +7347,8 @@ function buildMarkdown(source, written) {
 					const amount = countValue(count, entry.value);
 					const sign = count.kind === "add" && entry.value >= 0 ? "+" : "";
 					const source = entry.fromCheckIn ? "at your check-in" : "added by hand";
-					out.push(`  - ${entry.day}: ${sign}${amount}, ${source}`);
+					const note = entry.note ? `. ${entry.note.replace(/\s+/g, " ")}` : "";
+					out.push(`  - ${entry.day}: ${sign}${amount}, ${source}${note}`);
 				}
 			}
 			out.push("");
@@ -7393,6 +7404,7 @@ function buildJson(source, written) {
 				unit: count.unit,
 				unitWord: count.unitLabel,
 				goal: count.goal,
+				goalEach: count.goalEach,
 				start: count.kind === "add" ? count.baseline : count.start,
 				startDay: count.baselineDay,
 				total: count.total,
@@ -7401,7 +7413,8 @@ function buildJson(source, written) {
 					day: entry.day,
 					value: entry.value,
 					shown: countValue(count, entry.value),
-					atCheckIn: entry.fromCheckIn
+					atCheckIn: entry.fromCheckIn,
+					note: entry.note
 				}))
 			})),
 			setAt: iso(aim.createdAt),
