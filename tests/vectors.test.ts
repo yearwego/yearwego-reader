@@ -96,12 +96,13 @@ describe('known-answer vectors from the app (spec/vectors.json)', () => {
     expect(checksum(dek!)).toBe(row.checksum_hex);
   });
 
-  it('opens a count’s sealed name, value, and goal, and removes the padding', () => {
+  it('opens a count’s sealed name, value, note, and goal, and removes the padding', () => {
     const count = v.count;
     expect(aad.measureName(count.measure_id)).toBe(count.name.aad);
     expect(aad.measureEntryValue(count.measure_entry_id)).toBe(count.value.aad);
+    expect(aad.measureEntryNote(count.measure_entry_id)).toBe(count.note.aad);
     expect(aad.milestoneMeasureTarget(count.milestone_measure_id)).toBe(count.target_total.aad);
-    for (const field of ['name', 'value', 'target_total'] as const) {
+    for (const field of ['name', 'value', 'note', 'target_total'] as const) {
       const vector = count[field];
       const sealed = unpack(vector);
       const openCount = (aadText: string) => open(bytes(count.dek_hex), sealed.nonce, sealed.ciphertext, aadText);

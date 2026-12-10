@@ -209,7 +209,8 @@ export function buildMarkdown(
           const amount = countValue(count, entry.value);
           const sign = count.kind === "add" && entry.value >= 0 ? "+" : "";
           const source = entry.fromCheckIn ? "at your check-in" : "added by hand";
-          out.push(`  - ${entry.day}: ${sign}${amount}, ${source}`);
+          const note = entry.note ? `. ${entry.note.replace(/\s+/g, " ")}` : "";
+          out.push(`  - ${entry.day}: ${sign}${amount}, ${source}${note}`);
         }
       }
       out.push("");
@@ -286,6 +287,7 @@ export function buildJson(
           unit: count.unit,
           unitWord: count.unitLabel,
           goal: count.goal,
+          goalEach: count.goalEach,
           start: count.kind === "add" ? count.baseline : count.start,
           startDay: count.baselineDay,
           total: count.total,
@@ -295,6 +297,7 @@ export function buildJson(
             value: entry.value,
             shown: countValue(count, entry.value),
             atCheckIn: entry.fromCheckIn,
+            note: entry.note,
           })),
         })),
         setAt: iso(aim.createdAt),

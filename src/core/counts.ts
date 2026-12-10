@@ -12,6 +12,8 @@ export type CountEntry = {
   value: number;
   /** Entered at a check-in rather than by hand. */
   fromCheckIn: boolean;
+  /** What was written beside the number. */
+  note: string | null;
 };
 
 /** One count on one milestone (spec §10.6), worked out the way the app shows it. */
@@ -23,6 +25,8 @@ export type Count = {
   unit: string | null;
   unitLabel: string | null;
   goal: number | null;
+  /** Add it: the goal is for each week or month. Null when it is in all. */
+  goalEach: 'week' | 'month' | null;
   baseline: number | null;
   baselineDay: string | null;
   /** The entries that count toward this milestone, oldest first. */
@@ -63,6 +67,16 @@ function openNumber(key: Uint8Array | null, packed: Uint8Array | null, aadText: 
   return Number.isFinite(value) ? value : null;
 }
 
+function goalEachOf(period: string | null): Count['goalEach'] {
+  return period === 'week' || period === 'month' ? period : null;
+}
+
+type StoredEntry = Omit<CountEntry, 'value'> & {
+  createdAt: number;
+  value: number | null;
+  noteUnreadable: boolean;
+};
+
 /** Every milestone's counts, by milestone id. */
 export function readCounts(
   db: BackupDatabase,
@@ -71,35 +85,36 @@ export function readCounts(
   now = Date.now(),
 ): Map<string, Count[]> {
   const result = new Map<string, Count[]>();
-  const entriesByMeasure = new Map<string, { day: string; createdAt: number; value: number | null; fromCheckIn: boolean }[]>();
+  const entriesByMeasure = new Map<string, StoredEntry[]>();
   const keyOf = new Map<string, string>();
   for (const row of db.all('SELECT id, crypto_key_id FROM measures')) {
     const id = asString(row.id);
     const keyId = asString(row.crypto_key_id);
     if (id && keyId) keyOf.set(id, keyId);
   }
-  for (const row of db.all(
-    'SELECT id, measure_id, encrypted_value, day, session_id, created_at FROM measure_entries ORDER BY day, created_at, id',
-  )) {
+  // Notes came on 2026-12-09; `SELECT *` reads a database from before them too.
+  for (const row of db.all('SELECT * FROM measure_entries ORDER BY day, created_at, id')) {
     const id = asString(row.id) ?? '';
     const measureId = asString(row.measure_id) ?? '';
     const key = keys.dataKey(keyOf.get(measureId) ?? '');
+    const noteBytes = asBytes(row.encrypted_note);
+    const note = noteBytes ? openText(key, noteBytes, aad.measureEntryNote(id)) : null;
     const list = entriesByMeasure.get(measureId) ?? [];
     list.push({
       day: asString(row.day) ?? '',
       createdAt: asNumber(row.created_at) ?? 0,
       value: openNumber(key, asBytes(row.encrypted_value), aad.measureEntryValue(id)),
       fromCheckIn: asString(row.session_id) !== null,
+      note,
+      noteUnreadable: noteBytes !== null && note === null,
     });
     entriesByMeasure.set(measureId, list);
   }
 
   const byId = new Map(milestones.map((milestone) => [milestone.id, milestone]));
   for (const row of db.all(
-    `SELECT mm.id AS id, mm.milestone_id AS milestone_id, mm.measure_id AS measure_id,
-            mm.aggregation AS aggregation, mm.encrypted_target_total AS encrypted_target_total,
-            mm.encrypted_baseline AS encrypted_baseline, mm.baseline_day AS baseline_day,
-            m.encrypted_name AS encrypted_name, m.format AS format, m.unit AS unit,
+    // `mm.*`: `goal_period` came on 2026-12-09, and a database from before it has no such column.
+    `SELECT mm.*, m.encrypted_name AS encrypted_name, m.format AS format, m.unit AS unit,
             m.encrypted_unit_label AS encrypted_unit_label, m.crypto_key_id AS crypto_key_id
      FROM milestone_measures mm JOIN measures m ON m.id = mm.measure_id
      ORDER BY mm.position IS NULL, mm.position, mm.created_at, mm.id`,
@@ -122,7 +137,9 @@ export function readCounts(
     const all = entriesByMeasure.get(measureId) ?? [];
     const inWindow = all.filter((entry) => entry.day >= from && entry.day <= to);
     const entries = inWindow.flatMap((entry): CountEntry[] =>
-      entry.value === null ? [] : [{ day: entry.day, value: entry.value, fromCheckIn: entry.fromCheckIn }],
+      entry.value === null
+        ? []
+        : [{ day: entry.day, value: entry.value, fromCheckIn: entry.fromCheckIn, note: entry.note }],
     );
     const kind: CountKind = asString(row.aggregation) === 'latest' ? 'check' : 'add';
     const format = (asString(row.format) ?? 'number') as CountFormat;
@@ -142,6 +159,7 @@ export function readCounts(
       unit: asString(row.unit),
       unitLabel,
       goal,
+      goalEach: kind === 'add' ? goalEachOf(asString(row.goal_period)) : null,
       baseline,
       baselineDay,
       entries,
@@ -152,7 +170,7 @@ export function readCounts(
         (labelBytes !== null && unitLabel === null) ||
         (targetBytes !== null && goal === null) ||
         (baselineBytes !== null && baseline === null) ||
-        inWindow.some((entry) => entry.value === null),
+        inWindow.some((entry) => entry.value === null || entry.noteUnreadable),
     });
     result.set(milestone.id, list);
   }
@@ -214,7 +232,7 @@ export function countValue(count: Pick<Count, 'format' | 'unit' | 'unitLabel' | 
 }
 
 /** One line for a count: “Books · 26 so far · goal 24”, “Mile time · 9:48 latest · started 11:22 ·
- *  goal 7:30”. */
+ *  goal 7:30”, “Dinners · 3 so far · goal 1 each month”. */
 export function countLine(count: Count): string {
   const parts = [count.name ?? 'A count that couldn’t be read'];
   if (count.kind === 'add') {
@@ -223,6 +241,9 @@ export function countLine(count: Count): string {
     parts.push(count.total === null ? 'no reading yet' : `${countValue(count, count.total)} latest`);
     if (count.start !== null) parts.push(`started ${countValue(count, count.start)}`);
   }
-  if (count.goal !== null) parts.push(`goal ${countValue(count, count.goal)}`);
+  if (count.goal !== null) {
+    const each = count.goalEach ? ` each ${count.goalEach}` : '';
+    parts.push(`goal ${countValue(count, count.goal)}${each}`);
+  }
   return parts.join(' · ');
 }

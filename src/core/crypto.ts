@@ -186,6 +186,7 @@ export const aad = {
   measureName: (measureId: string) => `v1|measure.name|${measureId}`,
   measureUnitLabel: (measureId: string) => `v1|measure.unit_label|${measureId}`,
   measureEntryValue: (measureEntryId: string) => `v1|measure_entry.value|${measureEntryId}`,
+  measureEntryNote: (measureEntryId: string) => `v1|measure_entry.note|${measureEntryId}`,
   milestoneMeasureTarget: (milestoneMeasureId: string) =>
     `v1|milestone_measure.target_total|${milestoneMeasureId}`,
   milestoneMeasureBaseline: (milestoneMeasureId: string) =>
