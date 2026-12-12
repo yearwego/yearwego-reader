@@ -58,7 +58,8 @@ export type UnsealedArchive = {
   manifest: Manifest | null;
   entries: ZipEntries;
   integrity: IntegrityReport;
-  /** The passphrase text that opened the archive (after the relaxed retry, if one was needed). */
+  /** The passphrase text that opened the archive (after the relaxed retry, if one was needed).
+   *  `unlockBackup` clears it once used. */
   passphrase: string;
 };
 

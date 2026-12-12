@@ -79,6 +79,8 @@ export async function unlockBackup(
   archive: UnsealedArchive,
   { loadSql, onProgress = () => {} }: { loadSql: SqlLoader; onProgress?: ProgressCallback },
 ): Promise<OpenedBackup> {
+  const passphrase = archive.passphrase;
+  archive.passphrase = '';
   await onProgress('opening-database');
   const databasePath =
     archive.manifest?.database?.filename ??
@@ -94,10 +96,11 @@ export async function unlockBackup(
   let keys: KeyRing | null = null;
   try {
     await onProgress('unlocking-words');
-    rootKey = unlockRootKey(db, archive.passphrase, archive.manifest?.encryption?.crypto_key_backup_id ?? null);
+    rootKey = unlockRootKey(db, passphrase, archive.manifest?.encryption?.crypto_key_backup_id ?? null);
     await onProgress('reading-words');
     keys = new KeyRing(db, rootKey);
-    const backup = await readBackup(archive, db, keys);
+    const { entries, manifest, integrity } = archive;
+    const backup = await readBackup({ entries, manifest, integrity }, db, keys);
     await onProgress('done');
     return backup;
   } catch (error) {
@@ -108,7 +111,11 @@ export async function unlockBackup(
   }
 }
 
-async function readBackup(archive: UnsealedArchive, db: BackupDatabase, keys: KeyRing): Promise<OpenedBackup> {
+async function readBackup(
+  archive: Pick<UnsealedArchive, 'entries' | 'manifest' | 'integrity'>,
+  db: BackupDatabase,
+  keys: KeyRing,
+): Promise<OpenedBackup> {
   const clock = clockFor(archive.manifest?.created_at ?? null);
   const builder = new LogbookBuilder(db, keys, archive.entries, await readPhotoFiles(db, archive.entries), clock.day);
   const aims = builder.aims();

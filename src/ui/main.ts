@@ -380,6 +380,7 @@ function renderStart() {
         backup.close();
         return;
       }
+      passphrase.input.value = '';
       opened = backup;
       renderLogbook(backup);
     } catch (caught) {

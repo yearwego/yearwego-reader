@@ -365,6 +365,22 @@ describe('the database’s tables', () => {
   });
 });
 
+describe('the passphrase', () => {
+  beforeAll(ready);
+
+  it('clears the passphrase once the words are unlocked', async () => {
+    const archive = await unsealArchive([fixture(GOLDEN)], PASSPHRASE);
+    const opened = await unlockBackup(archive, { loadSql });
+    expect(archive.passphrase).toBe('');
+    opened.close();
+
+    const noKeyRow = await withDatabase(GOLDEN, archive, (run) => run('DELETE FROM crypto_key_backups'));
+    const refused = await unsealArchive([noKeyRow], PASSPHRASE);
+    await expectReaderError(unlockBackup(refused, { loadSql }), 'damaged');
+    expect(refused.passphrase).toBe('');
+  });
+});
+
 describe('a golden archive with counts (spec §10.6)', () => {
   let backup: OpenedBackup;
 
