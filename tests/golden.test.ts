@@ -8,11 +8,11 @@ import {
   ReaderError,
   unlockBackup,
   unsealArchive,
+  zoneSentence,
   type OpenedBackup,
   type UnsealedArchive,
 } from '../src/core';
 import { ready } from '../src/core/crypto';
-import { localDate } from '../src/core/export';
 import {
   archiveKey,
   asFile,
@@ -35,6 +35,18 @@ import {
 } from './helpers';
 
 const PASSPHRASE = 'test';
+
+/** Runs `run` as if this computer were set to `zone`. */
+async function inZone<T>(zone: string, run: () => Promise<T>): Promise<T> {
+  const before = process.env.TZ;
+  process.env.TZ = zone;
+  try {
+    return await run();
+  } finally {
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  }
+}
 
 async function expectReaderError(promise: Promise<unknown>, code: string) {
   await expect(promise).rejects.toBeInstanceOf(ReaderError);
@@ -114,23 +126,43 @@ describe('the golden archive made by the app’s backup code', () => {
     const done = backup.days[3]!;
     expect(names).toContain('logbook.md');
     expect(names).toContain('logbook.json');
-    expect(names).toContain(`recordings/${localDate(done.createdAt)}-intention.aac`);
-    expect(names).toContain(`recordings/${localDate(done.createdAt)}-proud.aac`);
-    expect(names).toContain(`recordings/${localDate(backup.aims[0]!.createdAt)}-headed.aac`);
+    expect(names).toContain(`recordings/${backup.clock.day(done.createdAt)}-intention.aac`);
+    expect(names).toContain(`recordings/${backup.clock.day(done.createdAt)}-proud.aac`);
+    expect(names).toContain(`recordings/${backup.clock.day(backup.aims[0]!.createdAt)}-headed.aac`);
     expect(names.filter((name) => name.startsWith('recordings/'))).toHaveLength(4);
 
     const markdown = new TextDecoder().decode(files['logbook.md']);
     expect(markdown).toContain('## Where you’re headed');
     expect(markdown).toContain('## Journeys');
+    expect(markdown).toContain(zoneSentence(backup.clock));
     expect(markdown).toContain('> Ran the whole thing without stopping.');
     expect(markdown).toContain('**Did you do it?** Didn’t');
 
     const json = JSON.parse(new TextDecoder().decode(files['logbook.json']));
     expect(json.format).toBe('yearwego-logbook');
+    expect(json.backup.timeZone).toBe(backup.clock.zone);
     expect(json.days).toHaveLength(4);
     expect(json.days[3].outcome).toBe('did-it');
-    expect(json.days[3].intention.recording).toBe(`recordings/${localDate(done.createdAt)}-intention.aac`);
+    expect(json.days[3].intention.recording).toBe(`recordings/${backup.clock.day(done.createdAt)}-intention.aac`);
     expect(json.whereYoureHeaded[0].current).toBe(true);
+  });
+
+  it('gives every day its own date, and the download the same names, in any zone', async () => {
+    const seen = [];
+    for (const zone of ['Pacific/Auckland', 'America/Los_Angeles', 'America/New_York']) {
+      seen.push(
+        await inZone(zone, async () => {
+          const opened = await openBackup([fixture(GOLDEN)], PASSPHRASE, { loadSql });
+          const labels = opened.days.map((day) => opened.clock.longDate(day.createdAt));
+          const names = Object.keys(await exported(opened)).sort();
+          opened.close();
+          return { labels, names };
+        }),
+      );
+    }
+    const [auckland, ...others] = seen;
+    expect(new Set(auckland!.labels).size).toBe(auckland!.labels.length);
+    for (const other of others) expect(other).toEqual(auckland);
   });
 
   it('accepts the two files of an archive something already unzipped', async () => {
@@ -322,6 +354,34 @@ describe('a golden archive with counts (spec §10.6)', () => {
       kind: 'check-it',
       shown: 'Mile time · 10:18 latest · started 11:22 · goal 9:00',
     });
+  });
+
+  it('counts the same days on a computer set to another time zone', async () => {
+    const archive = await unsealArchive([fixture(GOLDEN_COUNTS)], PASSPHRASE);
+    const noBaselineDay = await withDatabase(GOLDEN_COUNTS, archive, (run) =>
+      run('UPDATE milestone_measures SET encrypted_baseline = NULL, baseline_day = NULL'),
+    );
+    for (const zone of ['Pacific/Auckland', 'America/Los_Angeles']) {
+      const lines = await inZone(zone, async () => {
+        const opened = await openBackup([noBaselineDay], PASSPHRASE, { loadSql });
+        const shown = opened.aims[0]!.counts.map((count) => countLine(count));
+        opened.close();
+        return shown;
+      });
+      expect(lines[1], zone).toContain('started 11:22');
+    }
+  });
+
+  it('never ends a count’s window before it starts', async () => {
+    const archive = await unsealArchive([fixture(GOLDEN_COUNTS)], PASSPHRASE);
+    const reachedEarly = await withDatabase(GOLDEN_COUNTS, archive, (run) =>
+      run(`UPDATE milestones SET reached_at = ${Date.UTC(2026, 8, 30, 12)} WHERE reached_at IS NULL`),
+    );
+    const opened = await openBackup([reachedEarly], PASSPHRASE, { loadSql });
+    const mileTime = opened.aims.find((aim) => aim.counts.length > 0)!.counts[1]!;
+    expect(mileTime.baselineDay).toBe('2026-10-01');
+    expect(mileTime.entries.map((entry) => entry.day)).toEqual(['2026-10-01']);
+    opened.close();
   });
 });
 

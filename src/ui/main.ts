@@ -2,13 +2,11 @@ import {
   CHECK_IN_QUESTION,
   countLine,
   coverPhotoPosition,
-  localDate,
-  longDate,
   outcomeWords,
   ReaderError,
-  timeOfDay,
   unlockBackup,
   unsealArchive,
+  zoneSentence,
   type Aim,
   type ArchiveFile,
   type AudioResult,
@@ -83,13 +81,6 @@ function clearBlobUrls() {
 /** Each file is read a slice at a time as it opens, never loaded whole. */
 function readFiles(list: FileList): ArchiveFile[] {
   return [...list].map((file) => ({ name: file.name, blob: file }));
-}
-
-function shortDate(ms: number): string {
-  const date = new Date(ms);
-  const options: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
-  if (date.getFullYear() !== new Date().getFullYear()) options.year = 'numeric';
-  return date.toLocaleDateString('en-US', options);
 }
 
 function clock(seconds: number): string {
@@ -595,7 +586,7 @@ function currentAimCard(backup: OpenedBackup, aim: Aim | undefined): HTMLElement
     coverPhotoFor(aim),
     aim.journeyName ? h('p', { class: 'caption' }, aim.journeyName) : null,
     wordsFor(aim.entry),
-    playerFor(backup, aim.entry, `where you’re headed, set ${longDate(aim.createdAt)}`),
+    playerFor(backup, aim.entry, `where you’re headed, set ${backup.clock.longDate(aim.createdAt)}`),
     countsFor(aim),
   );
 }
@@ -609,13 +600,13 @@ function earlierAimCard(backup: OpenedBackup, aim: Aim): HTMLElement {
       'p',
       { class: 'caption' },
       aim.journeyName
-        ? `${aim.journeyName} · ${shortDate(aim.createdAt)}`
-        : `Where you were headed · ${shortDate(aim.createdAt)}`,
+        ? `${aim.journeyName} · ${backup.clock.shortDate(aim.createdAt)}`
+        : `Where you were headed · ${backup.clock.shortDate(aim.createdAt)}`,
     ),
     wordsFor(aim.entry),
-    playerFor(backup, aim.entry, `where you were headed, set ${longDate(aim.createdAt)}`),
+    playerFor(backup, aim.entry, `where you were headed, set ${backup.clock.longDate(aim.createdAt)}`),
     countsFor(aim),
-    aim.reachedAt ? h('p', { class: 'reached' }, `Reached ${shortDate(aim.reachedAt)}`) : null,
+    aim.reachedAt ? h('p', { class: 'reached' }, `Reached ${backup.clock.shortDate(aim.reachedAt)}`) : null,
   );
 }
 
@@ -635,7 +626,7 @@ function railRow(node: HTMLElement, card: HTMLElement, links: { prev: boolean; n
 }
 
 function dayCard(backup: OpenedBackup, day: Day): HTMLElement {
-  const date = longDate(day.createdAt);
+  const date = backup.clock.longDate(day.createdAt);
   const answered = day.outcome === 'did-it' || day.outcome === 'didnt';
   const rows: HTMLElement[] = [];
 
@@ -647,7 +638,7 @@ function dayCard(backup: OpenedBackup, day: Day): HTMLElement {
         h(
           'div',
           { class: 'entry-card' },
-          h('p', { class: 'caption' }, `Intention · ${timeOfDay(day.intention.createdAt)}`),
+          h('p', { class: 'caption' }, `Intention · ${backup.clock.timeOfDay(day.intention.createdAt)}`),
           wordsFor(day.intention),
           playerFor(backup, day.intention, `intention, ${date}`),
           openLine,
@@ -660,7 +651,7 @@ function dayCard(backup: OpenedBackup, day: Day): HTMLElement {
   if (answered) {
     const outcome = h('span', { class: 'visually-hidden' }, `${CHECK_IN_QUESTION} ${outcomeWords(day.outcome)}. `);
     const caption = day.answer
-      ? h('p', { class: 'caption' }, outcome, `${followUpCaption(day.answer)} · ${timeOfDay(day.answer.createdAt)}`)
+      ? h('p', { class: 'caption' }, outcome, `${followUpCaption(day.answer)} · ${backup.clock.timeOfDay(day.answer.createdAt)}`)
       : h('p', { class: 'caption' }, outcome, outcomeWords(day.outcome));
     rows.push(
       railRow(
@@ -683,9 +674,9 @@ function dayCard(backup: OpenedBackup, day: Day): HTMLElement {
 /** A take's caption, words, and player. The spoken label names the kind and the date, never the person's words. */
 function takeRows(backup: OpenedBackup, entry: Entry | null, label: string): (HTMLElement | null)[] {
   if (!entry) return [];
-  const spoken = `${label.charAt(0).toLowerCase()}${label.slice(1)}, ${longDate(entry.createdAt)}`;
+  const spoken = `${label.charAt(0).toLowerCase()}${label.slice(1)}, ${backup.clock.longDate(entry.createdAt)}`;
   return [
-    h('p', { class: 'caption' }, `${label} · ${shortDate(entry.createdAt)}`),
+    h('p', { class: 'caption' }, `${label} · ${backup.clock.shortDate(entry.createdAt)}`),
     wordsFor(entry),
     playerFor(backup, entry, spoken),
   ];
@@ -696,14 +687,14 @@ function journeyCard(backup: OpenedBackup, journey: Journey): HTMLElement {
     'article',
     { class: 'entry-card' },
     h('p', { class: 'caption' }, journey.name ?? 'Journey'),
-    journey.setAsideAt === null ? null : h('p', { class: 'meta' }, `Set aside ${shortDate(journey.setAsideAt)}`),
+    journey.setAsideAt === null ? null : h('p', { class: 'meta' }, `Set aside ${backup.clock.shortDate(journey.setAsideAt)}`),
     ...takeRows(backup, journey.why, 'Why it matters'),
     ...takeRows(backup, journey.setAsideReason, 'Why you set it aside'),
   );
 }
 
 function weekCard(backup: OpenedBackup, week: Week): HTMLElement {
-  const date = longDate(week.createdAt);
+  const date = backup.clock.longDate(week.createdAt);
   return h(
     'article',
     { class: 'day week', 'aria-label': date },
@@ -748,6 +739,7 @@ function renderLogbook(backup: OpenedBackup) {
   footerText.textContent = 'Everything here stays on this computer. Close this page when you’re done.';
   const status = h('p', { class: 'status', role: 'status', 'aria-live': 'polite' });
 
+  const made = backup.info.createdAt ? Date.parse(backup.info.createdAt) : Number.NaN;
   const downloadButton = h('button', { type: 'button', class: 'button compact' }, icon('download'), 'Download everything');
   downloadButton.addEventListener('click', async () => {
     downloadButton.disabled = true;
@@ -757,7 +749,7 @@ function renderLogbook(backup: OpenedBackup) {
       const file = await backup.exportAll();
       if (opened !== backup) return;
       const url = URL.createObjectURL(file);
-      const stamp = backup.info.createdAt ? localDate(Date.parse(backup.info.createdAt)) : localDate(Date.now());
+      const stamp = backup.clock.day(Number.isNaN(made) ? Date.now() : made);
       const link = h('a', { href: url, download: `yearwego-logbook-${stamp}.zip` });
       document.body.append(link);
       link.click();
@@ -775,14 +767,13 @@ function renderLogbook(backup: OpenedBackup) {
   anotherButton.addEventListener('click', renderStart);
   renderTop(h('div', { class: 'topbar-actions' }, anotherButton, downloadButton));
 
-  const made = backup.info.createdAt ? Date.parse(backup.info.createdAt) : Number.NaN;
   const [current, ...earlier] = backup.aims;
   const heading = h('h1', { class: 'display', tabindex: '-1' }, 'Your Logbook');
 
   const head = h(
     'section',
     { class: 'logbook-head' },
-    Number.isNaN(made) ? null : h('p', { class: 'eyebrow' }, `Backup made ${longDate(made)}`),
+    Number.isNaN(made) ? null : h('p', { class: 'eyebrow' }, `Backup made ${backup.clock.longDate(made)}`),
     heading,
     h(
       'p',
@@ -791,6 +782,7 @@ function renderLogbook(backup: OpenedBackup) {
         ? 'Download everything saves one zip file with every recording as an .aac audio file, each cover photo as a .jpg image, every day in words (logbook.md), and the same in JSON (logbook.json).'
         : 'Download everything saves one zip file with every recording as an .aac audio file, every day in words (logbook.md), and the same in JSON (logbook.json).',
     ),
+    h('p', { class: 'meta' }, zoneSentence(backup.clock)),
     status,
     problemsNotice(backup),
   );

@@ -2,6 +2,7 @@ import { unsealArchive, type ArchiveFile, type ProgressCallback, type UnsealedAr
 import { decryptRecordingFile, type AudioResult, type DecryptedAudio } from './audio';
 import { BackupDatabase, type SqlLoader } from './database';
 import { ReaderError } from './errors';
+import { clockFor, type Clock } from './clock';
 import { buildExport } from './export';
 import { KeyRing, unlockRootKey } from './keys';
 import { everyEntry, LogbookBuilder, type Aim, type Day, type Entry, type Journey, type Week } from './logbook';
@@ -15,7 +16,9 @@ export type { ArchiveFile, ProgressCallback, ProgressStep, UnsealedArchive } fro
 export type { SqlLoader } from './database';
 export { ReaderError } from './errors';
 export type { ReaderErrorCode } from './errors';
-export { localDate, longDate, outcomeWords, timeOfDay } from './export';
+export { clockFor, zoneSentence } from './clock';
+export type { Clock } from './clock';
+export { outcomeWords } from './export';
 export { everyEntry } from './logbook';
 export type { Aim, Day, Entry, Journey, Logbook, Outcome, Week } from './logbook';
 export { countLine, countValue } from './counts';
@@ -34,6 +37,8 @@ export type BackupInfo = {
 export type OpenedBackup = {
   info: BackupInfo;
   integrity: IntegrityReport;
+  /** Days and times as the phone had them. */
+  clock: Clock;
   aims: Aim[];
   days: Day[];
   journeys: Journey[];
@@ -85,7 +90,8 @@ export async function unlockBackup(
 
   await onProgress('reading-words');
   const keys = new KeyRing(db, rootKey);
-  const builder = new LogbookBuilder(db, keys, archive.entries, await readPhotoFiles(archive.entries));
+  const clock = clockFor(archive.manifest?.created_at ?? null);
+  const builder = new LogbookBuilder(db, keys, archive.entries, await readPhotoFiles(archive.entries), clock.day);
   const aims = builder.aims();
   const days = builder.days();
   const journeys = builder.journeys();
@@ -119,6 +125,7 @@ export async function unlockBackup(
   return {
     info,
     integrity: archive.integrity,
+    clock,
     aims,
     days,
     journeys,
@@ -129,6 +136,7 @@ export async function unlockBackup(
       buildExport({
         backupCreatedAt: info.createdAt,
         appVersion: info.appVersion,
+        clock,
         aims,
         days,
         journeys,

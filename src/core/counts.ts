@@ -1,3 +1,4 @@
+import { clockFor } from './clock';
 import { aad, open, splitPacked, unpadText, wipe } from './crypto';
 import { asBytes, asNumber, asString, type BackupDatabase } from './database';
 import type { KeyRing } from './keys';
@@ -43,12 +44,6 @@ export type CountMilestone = { id: string; createdAt: number; reachedAt: number 
 
 const FORMATS = new Set<CountFormat>(['number', 'time', 'weight', 'distance', 'money', 'percent']);
 
-function localDay(ms: number): string {
-  const at = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
-}
-
 function openText(key: Uint8Array | null, packed: Uint8Array | null, aadText: string): string | null {
   if (!key || !packed) return null;
   const split = splitPacked(packed);
@@ -83,6 +78,7 @@ export function readCounts(
   keys: KeyRing,
   milestones: readonly CountMilestone[],
   now = Date.now(),
+  dayOf: (ms: number) => string = clockFor(null).day,
 ): Map<string, Count[]> {
   const result = new Map<string, Count[]>();
   const entriesByMeasure = new Map<string, StoredEntry[]>();
@@ -132,8 +128,9 @@ export function readCounts(
     const baselineBytes = asBytes(row.encrypted_baseline);
     const baseline = baselineBytes ? openNumber(key, baselineBytes, aad.milestoneMeasureBaseline(id)) : null;
     const baselineDay = baseline === null ? null : asString(row.baseline_day);
-    const from = baselineDay ?? localDay(milestone.createdAt);
-    const to = localDay(milestone.reachedAt ?? now);
+    const from = baselineDay ?? dayOf(milestone.createdAt);
+    const reached = dayOf(milestone.reachedAt ?? now);
+    const to = reached < from ? from : reached;
     const all = entriesByMeasure.get(measureId) ?? [];
     const inWindow = all.filter((entry) => entry.day >= from && entry.day <= to);
     const entries = inWindow.flatMap((entry): CountEntry[] =>

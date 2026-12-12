@@ -62,6 +62,7 @@ describe("milestones in more than one journey", () => {
     const source: ExportSource = {
       backupCreatedAt: null,
       appVersion: null,
+      clock: opened.clock,
       aims: opened.aims,
       days: [],
       journeys: [],

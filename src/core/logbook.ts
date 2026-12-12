@@ -113,6 +113,7 @@ export class LogbookBuilder {
   private readonly db: BackupDatabase;
   private readonly keys: KeyRing;
   private readonly entries: ZipEntries;
+  private readonly dayOf: (ms: number) => string;
   readonly photos: Photos;
 
   constructor(
@@ -120,8 +121,10 @@ export class LogbookBuilder {
     keys: KeyRing,
     innerEntries: ZipEntries,
     photoFiles: ReadonlyMap<string, Uint8Array>,
+    dayOf: (ms: number) => string,
   ) {
     this.db = db;
+    this.dayOf = dayOf;
     this.keys = keys;
     this.entries = innerEntries;
     this.photos = readPhotos(db, keys, photoFiles);
@@ -331,6 +334,8 @@ export class LogbookBuilder {
         createdAt: asNumber(row.milestone_created_at) ?? 0,
         reachedAt: asNumber(row.reached_at),
       })),
+      Date.now(),
+      this.dayOf,
     );
     const aims = rows.map((row) => ({
       id: asString(row.milestone_id) ?? '',

@@ -1,3 +1,4 @@
+import { zoneSentence, type Clock } from "./clock";
 import { countLine, countValue } from "./counts";
 import type { DecryptedAudio } from "./audio";
 import {
@@ -16,6 +17,7 @@ import { ZipBuilder } from "./zip";
 export type ExportSource = {
   backupCreatedAt: string | null;
   appVersion: string | null;
+  clock: Clock;
   aims: Aim[];
   days: Day[];
   journeys: Journey[];
@@ -31,29 +33,6 @@ const OUTCOME_WORDS: Record<Outcome, string> = {
   waiting: "Not answered yet",
   "no-answer": "No answer",
 };
-
-const pad = (value: number) => String(value).padStart(2, "0");
-
-export function localDate(ms: number): string {
-  const date = new Date(ms);
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-export function longDate(ms: number): string {
-  return new Date(ms).toLocaleDateString("en-US", {
-    weekday: "long",
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
-}
-
-export function timeOfDay(ms: number): string {
-  return new Date(ms).toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
 
 export function outcomeWords(outcome: Outcome): string {
   return OUTCOME_WORDS[outcome];
@@ -80,7 +59,7 @@ function planFileNames(source: ExportSource): FilePlan {
   const used = new Set<string>();
   for (const { entry, dayMs } of everyEntry(source)) {
     if (!entry.audioPath || plan.has(entry.recordingId)) continue;
-    const base = `recordings/${localDate(dayMs)}-${slugFor(entry)}`;
+    const base = `recordings/${source.clock.day(dayMs)}-${slugFor(entry)}`;
     let name = base;
     for (let count = 2; used.has(name); count += 1) name = `${base}-${count}`;
     used.add(name);
@@ -91,7 +70,10 @@ function planFileNames(source: ExportSource): FilePlan {
 
 /** `covers/<yyyy-mm-dd>-<journey|milestone>.jpg`, by the day the photo was chosen, numbered when
  *  one repeats. Each photo once, though a journey's shows on each of its milestones. */
-function planPhotos(aims: Aim[]): Map<string, { path: string; jpeg: Uint8Array }> {
+function planPhotos(
+  aims: Aim[],
+  clock: Clock,
+): Map<string, { path: string; jpeg: Uint8Array }> {
   const plan = new Map<string, { path: string; jpeg: Uint8Array }>();
   const used = new Set<string>();
   const photos = aims
@@ -100,7 +82,7 @@ function planPhotos(aims: Aim[]): Map<string, { path: string; jpeg: Uint8Array }
     .sort((a, b) => a.createdAt - b.createdAt);
   for (const photo of photos) {
     if (plan.has(photo.id)) continue;
-    const base = `covers/${localDate(photo.createdAt)}-${photo.of}`;
+    const base = `covers/${clock.day(photo.createdAt)}-${photo.of}`;
     let name = base;
     for (let count = 2; used.has(name); count += 1) name = `${base}-${count}`;
     used.add(name);
@@ -162,7 +144,7 @@ export async function buildExport(source: ExportSource): Promise<Blob> {
     written.set(entry.recordingId, path);
   }
 
-  for (const [id, photo] of planPhotos(source.aims)) {
+  for (const [id, photo] of planPhotos(source.aims, source.clock)) {
     zip.add(photo.path, photo.jpeg, false);
     written.set(id, photo.path);
   }
@@ -188,15 +170,16 @@ export function buildMarkdown(
   if (source.backupCreatedAt) {
     const made = Date.parse(source.backupCreatedAt);
     if (!Number.isNaN(made))
-      out.push(`From a backup made ${longDate(made)}.`, "");
+      out.push(`From a backup made ${source.clock.longDate(made)}.`, "");
   }
+  out.push(zoneSentence(source.clock), "");
 
   out.push("## Where you’re headed", "");
   if (source.aims.length === 0) out.push("_Nothing saved here._", "");
   source.aims.forEach((aim, index) => {
-    const status: string[] = [`Set ${longDate(aim.createdAt)}`];
-    if (aim.reachedAt) status.push(`you got there ${longDate(aim.reachedAt)}`);
-    if (aim.closedAt) status.push(`replaced ${longDate(aim.closedAt)}`);
+    const status: string[] = [`Set ${source.clock.longDate(aim.createdAt)}`];
+    if (aim.reachedAt) status.push(`you got there ${source.clock.longDate(aim.reachedAt)}`);
+    if (aim.closedAt) status.push(`replaced ${source.clock.longDate(aim.closedAt)}`);
     const heading = [aimLabel(aim, index), aim.journeyName]
       .filter(Boolean)
       .join(" · ");
@@ -228,7 +211,7 @@ export function buildMarkdown(
     for (const journey of source.journeys) {
       out.push(`### ${journey.name ?? "Journey"}`, "");
       if (journey.setAsideAt !== null)
-        out.push(`Set aside ${longDate(journey.setAsideAt)}.`, "");
+        out.push(`Set aside ${source.clock.longDate(journey.setAsideAt)}.`, "");
       for (const entry of [journey.why, journey.setAsideReason]) {
         if (entry)
           out.push(
@@ -242,7 +225,7 @@ export function buildMarkdown(
   out.push("## Days", "");
   if (source.days.length === 0) out.push("_No days in this backup._", "");
   for (const day of source.days) {
-    out.push(`### ${longDate(day.createdAt)}`, "");
+    out.push(`### ${source.clock.longDate(day.createdAt)}`, "");
     if (day.intention) {
       out.push(
         entryMarkdown(
@@ -263,7 +246,7 @@ export function buildMarkdown(
   if (source.weeks.length > 0) {
     out.push("## Your weeks", "");
     for (const week of source.weeks) {
-      out.push(`### ${longDate(week.createdAt)}`, "");
+      out.push(`### ${source.clock.longDate(week.createdAt)}`, "");
       for (const entry of [week.stoodOut, week.hardest]) {
         if (entry)
           out.push(
@@ -278,7 +261,7 @@ export function buildMarkdown(
     out.push("## Other recordings", "");
     for (const entry of source.extras) {
       out.push(
-        `### ${longDate(entry.createdAt)}`,
+        `### ${source.clock.longDate(entry.createdAt)}`,
         "",
         entryMarkdown(
           entry,
@@ -325,6 +308,7 @@ export function buildJson(
       backup: {
         createdAt: source.backupCreatedAt,
         appVersion: source.appVersion,
+        timeZone: source.clock.zone,
       },
       whereYoureHeaded: source.aims.map((aim, index) => ({
         current: index === 0 && aim.closedAt === null,
@@ -364,7 +348,7 @@ export function buildJson(
         setAsideReason: entryJson(journey.setAsideReason, written),
       })),
       days: source.days.map((day) => ({
-        date: localDate(day.createdAt),
+        date: source.clock.day(day.createdAt),
         startedAt: iso(day.createdAt),
         checkInDueAt: iso(day.checkAt),
         kind: "day",
@@ -374,7 +358,7 @@ export function buildJson(
         answer: entryJson(day.answer, written),
       })),
       weeks: source.weeks.map((week) => ({
-        date: localDate(week.createdAt),
+        date: source.clock.day(week.createdAt),
         startedAt: iso(week.createdAt),
         stoodOut: entryJson(week.stoodOut, written),
         hardestToStart: entryJson(week.hardest, written),
