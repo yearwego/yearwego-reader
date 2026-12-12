@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { verifyPage } from '../scripts/verify-page.ts';
@@ -71,6 +72,14 @@ describe('verify', () => {
     for (const name of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'createContextualFragment', 'DOMParser', 'srcdoc', 'document.write']) {
       expect(text.includes(name), name).toBe(false);
     }
+  });
+
+  it('publishes the page’s SHA-256 in the README', () => {
+    const sha256 = createHash('sha256').update(built).digest('hex');
+    const published = /<!-- sha256 -->`([0-9a-f]{64})`<!-- \/sha256 -->/.exec(readFileSync('README.md', 'utf8'))?.[1];
+    const sidecar = readFileSync('dist/yearwego-reader.html.sha256', 'utf8').split(/\s+/)[0];
+    expect(published).toBe(sha256);
+    expect(sidecar).toBe(sha256);
   });
 
   it('lists the same WebAssembly in the README', () => {
