@@ -546,6 +546,7 @@ function playerFor(backup: OpenedBackup, entry: Entry, label: string): HTMLEleme
 function wordsFor(entry: Entry, className = 'words'): HTMLElement {
   if (entry.text) return h('p', { class: className }, entry.text);
   if (entry.textProblem === 'unreadable') return h('p', { class: 'missing' }, 'These words couldn’t be read.');
+  if (entry.textProblem === 'no-words') return h('p', { class: 'missing' }, 'No words were heard.');
   return h('p', { class: 'missing' }, 'Not transcribed. Play the recording to hear it.');
 }
 

@@ -16,8 +16,8 @@ export type Entry = {
   createdAt: number;
   typed: boolean;
   text: string | null;
-  /** Why there are no words: never transcribed, or the words did not decrypt. */
-  textProblem: 'not-transcribed' | 'unreadable' | null;
+  /** Why there are no words: never transcribed, no words were heard, or the words did not decrypt. */
+  textProblem: 'not-transcribed' | 'no-words' | 'unreadable' | null;
   /** Inner-zip path of the encrypted audio, for a spoken entry. */
   audioPath: string | null;
   audioInBackup: boolean;
@@ -100,7 +100,7 @@ export function everyEntry(book: Logbook): { entry: Entry; dayMs: number }[] {
 const ENTRY_COLUMNS = `s.flow AS flow, r.id AS recording_id, r.recording_type_id AS recording_type,
   r.created_at AS recording_created_at, r.src AS src, r.duration_ms AS duration_ms,
   r.crypto_key_id AS crypto_key_id, r.prompt_key AS prompt_key,
-  t.id AS transcript_id, t.encrypted_text AS encrypted_text`;
+  t.id AS transcript_id, t.encrypted_text AS encrypted_text, t.transcript_quality AS transcript_quality`;
 
 function recordingFileName(src: string): string | null {
   const path = src.split('?')[0]?.split('#')[0] ?? src;
@@ -160,6 +160,10 @@ export class LogbookBuilder {
       } else {
         textProblem = 'unreadable';
       }
+    }
+    if (transcriptId && asString(row.transcript_quality) === 'empty') {
+      text = null;
+      textProblem = 'no-words';
     }
 
     return {

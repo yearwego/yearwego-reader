@@ -46,6 +46,7 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 - Opening another backup while Download everything is working stops the download.
 - Where you’re headed shows the milestone you’re working on, and nothing when none is open. Other open milestones are marked Still open, and the download no longer calls a reached milestone replaced.
 - A milestone whose journey name can’t be read is shown under “Journey”, as the app does.
+- A recording with no words in it says “No words were heard.” instead of “Not transcribed.”
 
 ## 2026-11-12
 

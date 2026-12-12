@@ -117,6 +117,8 @@ function entryMarkdown(
     lines.push("", quoteLines(entry.text));
   } else if (entry.textProblem === "unreadable") {
     lines.push("", "_The words for this entry couldn’t be read._");
+  } else if (entry.textProblem === "no-words") {
+    lines.push("", "_No words were heard._");
   } else if (!entry.typed) {
     lines.push("", "_Not transcribed. The recording has the words._");
   }

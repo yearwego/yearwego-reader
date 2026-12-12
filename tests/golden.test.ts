@@ -680,3 +680,27 @@ describe('closing a backup', () => {
     await expect(backup.exportAll()).rejects.toThrow();
   });
 });
+
+describe('a recording with no words in it', () => {
+  it('says no words were heard, on the page and in the download', async () => {
+    await ready();
+    const archive = await unsealArchive([fixture(GOLDEN)], PASSPHRASE);
+    const silent = await withDatabase(GOLDEN, archive, (run) =>
+      run(`UPDATE transcripts SET transcript_quality = 'empty'
+           WHERE recording_id IN (SELECT id FROM recordings WHERE recording_type_id = 'celebration')`),
+    );
+    const backup = await openBackup([silent], PASSPHRASE, { loadSql });
+    const answer = backup.days.find((day) => day.outcome === 'did-it')!.answer!;
+    expect(answer.text).toBeNull();
+    expect(answer.textProblem).toBe('no-words');
+
+    const files = await exported(backup);
+    const markdown = new TextDecoder().decode(files['logbook.md']);
+    expect(markdown).toContain('_No words were heard._');
+    expect(markdown).not.toContain('> Ran the whole thing without stopping.');
+    const json = JSON.parse(new TextDecoder().decode(files['logbook.json']));
+    const day = json.days.find((each: { outcome: string }) => each.outcome === 'did-it');
+    expect(day.answer.textProblem).toBe('no-words');
+    backup.close();
+  });
+});
