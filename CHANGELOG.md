@@ -45,6 +45,7 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 - A backup made by a newer YearWeGo whose tables this reader doesn’t know asks you to look for a newer copy of the reader.
 - Opening another backup while Download everything is working stops the download.
 - Where you’re headed shows the milestone you’re working on, and nothing when none is open. Other open milestones are marked Still open, and the download no longer calls a reached milestone replaced.
+- A milestone whose journey name can’t be read is shown under “Journey”, as the app does.
 
 ## 2026-11-12
 

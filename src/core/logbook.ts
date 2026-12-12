@@ -45,7 +45,7 @@ export type Aim = {
   current: boolean;
   /** Its journey is set aside. */
   setAside: boolean;
-  /** The journey it belongs to; null when it is in none. */
+  /** The journey it belongs to: `Journey` when its name doesn’t open, null when it is in none. */
   journeyName: string | null;
   /** Its counts (spec §10.6); empty when it has none. */
   counts: Count[];
@@ -346,7 +346,7 @@ export class LogbookBuilder {
       createdAt: asNumber(row.milestone_created_at) ?? 0,
       reachedAt: asNumber(row.reached_at),
       closedAt: asNumber(row.closed_at),
-      journeyName: this.journeyNameFrom(row),
+      journeyName: asString(row.journey_id) ? (this.journeyNameFrom(row) ?? 'Journey') : null,
       counts: counts.get(asString(row.milestone_id) ?? '') ?? [],
       photo:
         this.photos.milestones.get(asString(row.milestone_id) ?? '') ??

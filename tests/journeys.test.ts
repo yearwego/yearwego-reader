@@ -197,13 +197,33 @@ describe("a journey’s sealed name", () => {
     opened.close();
   });
 
-  it("shows no name for a sealed name copied onto another journey", async () => {
+  it("calls a journey whose sealed name was copied from another one Journey", async () => {
     const file = await withDatabase(GOLDEN, archive, (run) =>
       run(`UPDATE journeys SET encrypted_name =
              (SELECT other.encrypted_name FROM journeys other WHERE other.id <> journeys.id)`),
     );
     const opened = await openBackup([file], PASSPHRASE, { loadSql });
-    expect(opened.aims.map((aim) => aim.journeyName)).toEqual([null, null]);
+    expect(opened.aims.map((aim) => aim.journeyName)).toEqual([
+      "Journey",
+      "Journey",
+    ]);
+    const markdown = buildMarkdown(
+      {
+        backupCreatedAt: null,
+        appVersion: null,
+        clock: opened.clock,
+        aims: opened.aims,
+        days: [],
+        journeys: [],
+        weeks: [],
+        extras: [],
+        problems: [],
+        decryptAudio: async () => null,
+      },
+      new Map(),
+    );
+    expect(markdown).toContain("### Now · Journey");
+    expect(markdown).toContain("### Earlier · Journey");
     expect(opened.aims[0]!.entry.text).toBe(
       "I want to run a half marathon this spring and cross the finish line.",
     );
