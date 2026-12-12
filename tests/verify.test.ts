@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
@@ -5,6 +6,8 @@ import { verifyPage } from '../scripts/verify-page.ts';
 import { embeddedWasm, findWasmBase64, wasmMarkdown } from '../scripts/wasm.ts';
 
 const built = readFileSync('dist/yearwego-reader.html');
+
+const inCheckout = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' }).stdout?.trim() === 'true';
 
 function statuses(page: Buffer, rebuild = false) {
   return Object.fromEntries(verifyPage(page, { rebuild }).checks.map((check) => [check.name, check.status]));
@@ -84,5 +87,10 @@ describe('verify', () => {
 
   it('lists the same WebAssembly in the README', () => {
     expect(readFileSync('README.md', 'utf8')).toContain(wasmMarkdown(embeddedWasm()));
+  });
+
+  it.skipIf(!inCheckout)('keeps line endings as committed', () => {
+    const { stdout } = spawnSync('git', ['check-attr', 'text', '--', 'dist/yearwego-reader.html', 'index.html'], { encoding: 'utf8' });
+    expect(stdout.trim().split('\n')).toEqual(['dist/yearwego-reader.html: text: unset', 'index.html: text: unset']);
   });
 });
