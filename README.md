@@ -62,7 +62,7 @@ You don’t have to take our word for any of this. Everything the page does can 
 
 ## The format
 
-`spec/v1.md` describes every layer of a backup: the zip, the header, the key stretching (Argon2id), the encryption (XChaCha20-Poly1305), the database tables, and the audio container. `spec/vectors.json` holds known-answer test vectors. Both are copies; the source of truth lives with the app and changes in the same change as the format.
+`spec/v1.md` describes every layer of a backup: the zip, the header, the key stretching (Argon2id), the encryption (XChaCha20-Poly1305), the database tables, and the audio container. `spec/vectors.json` holds known-answer test vectors. Both are copies; the source of truth lives with the app and changes in the same change as the format. To check them against the app’s, run `YEARWEGO_APP_DIR=<path to the app> npx vitest run tests/spec-copy.test.ts`.
 
 ## Build and verify
 
