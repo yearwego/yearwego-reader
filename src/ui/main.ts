@@ -56,6 +56,7 @@ const app = document.getElementById('app')!;
 const footer = document.getElementById('footer')!;
 const blobUrls: string[] = [];
 let opened: OpenedBackup | null = null;
+let visit = 0;
 let stopPlayback: (() => void) | null = null;
 
 function isProbablyPhone(): boolean {
@@ -226,6 +227,7 @@ function passphraseField(id: string, labelText: string, hintText: string) {
 }
 
 function renderStart() {
+  visit += 1;
   clearBlobUrls();
   opened?.close();
   opened = null;
@@ -359,12 +361,20 @@ function renderStart() {
     panel.append(progress.view);
     showOpening();
 
+    const mine = visit;
     try {
       const files = readFiles(fileInput.files);
       const archive = await unsealArchive(files, passphrase.input.value, progress.onProgress);
-      opened = await unlockBackup(archive, { loadSql: loadSqlInBrowser, onProgress: progress.onProgress });
-      renderLogbook(opened);
+      if (mine !== visit) return;
+      const backup = await unlockBackup(archive, { loadSql: loadSqlInBrowser, onProgress: progress.onProgress });
+      if (mine !== visit) {
+        backup.close();
+        return;
+      }
+      opened = backup;
+      renderLogbook(backup);
     } catch (caught) {
+      if (mine !== visit) return;
       progress.view.remove();
       form.hidden = false;
       showForm();
@@ -693,7 +703,9 @@ function renderLogbook(backup: OpenedBackup) {
     status.textContent = 'Putting your recordings and words into one file…';
     await nextPaint();
     try {
-      const url = URL.createObjectURL(await backup.exportAll());
+      const file = await backup.exportAll();
+      if (opened !== backup) return;
+      const url = URL.createObjectURL(file);
       const stamp = backup.info.createdAt ? localDate(Date.parse(backup.info.createdAt)) : localDate(Date.now());
       const link = h('a', { href: url, download: `yearwego-logbook-${stamp}.zip` });
       document.body.append(link);
@@ -752,3 +764,9 @@ function renderLogbook(backup: OpenedBackup) {
 
 renderFooter();
 renderStart();
+
+// A page the browser keeps for Back or Forward comes back at the first screen, with nothing open.
+window.addEventListener('pagehide', renderStart);
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) renderStart();
+});

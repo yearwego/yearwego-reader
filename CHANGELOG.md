@@ -21,6 +21,9 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 
 - The browser tab shows the YearWeGo Y mark, the same icon as yearwego.com, in place of a plain green ring.
 
+- The page asks your browser not to translate it.
+- Leaving the page closes your backup. Back or Forward returns to the first screen.
+
 ### Removed
 
 - The step that asked for an earlier passphrase. Every backup the reader opens keeps the key to your words under the passphrase you typed, so when that key is missing or won’t open, the reader says the backup is damaged.
