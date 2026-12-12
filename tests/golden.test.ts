@@ -305,6 +305,15 @@ describe('the key row (spec §7.1)', () => {
     await expectReaderError(unlockChanged('DELETE FROM crypto_key_backups'), 'damaged');
     await expectReaderError(unlockChanged('UPDATE crypto_key_backups SET kdf_salt = randomblob(16)'), 'damaged');
   });
+
+  it('refuses a key row with other key-stretching settings', async () => {
+    await expectReaderError(
+      unlockChanged(
+        `UPDATE crypto_key_backups SET kdf_params_json = '{"keyLength":32,"opsLimit":4,"memLimit":268435456,"algorithm":2}'`,
+      ),
+      'damaged',
+    );
+  });
 });
 
 describe('a golden archive with counts (spec §10.6)', () => {

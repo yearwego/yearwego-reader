@@ -15,9 +15,6 @@ export const KDF_V1: KdfParams = {
   algorithm: 2,
 };
 
-const MAX_MEM_LIMIT = 1_073_741_824;
-const MAX_OPS_LIMIT = 10;
-
 export async function ready(): Promise<typeof sodium> {
   await sodium.ready;
   return sodium;
@@ -27,14 +24,10 @@ export function isSupportedKdf(params: unknown): params is KdfParams {
   if (!params || typeof params !== 'object') return false;
   const value = params as Record<string, unknown>;
   return (
-    value.keyLength === 32 &&
-    value.algorithm === 2 &&
-    Number.isInteger(value.opsLimit) &&
-    Number.isInteger(value.memLimit) &&
-    (value.opsLimit as number) >= 1 &&
-    (value.opsLimit as number) <= MAX_OPS_LIMIT &&
-    (value.memLimit as number) >= 8192 &&
-    (value.memLimit as number) <= MAX_MEM_LIMIT
+    value.keyLength === KDF_V1.keyLength &&
+    value.opsLimit === KDF_V1.opsLimit &&
+    value.memLimit === KDF_V1.memLimit &&
+    value.algorithm === KDF_V1.algorithm
   );
 }
 
