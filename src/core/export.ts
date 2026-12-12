@@ -333,6 +333,7 @@ export function buildJson(
           startDay: count.baselineDay,
           total: count.total,
           shown: countLine(count),
+          unreadable: count.unreadable,
           entries: count.entries.map((entry) => ({
             day: entry.day,
             value: entry.value,

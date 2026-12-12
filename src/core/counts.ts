@@ -228,19 +228,23 @@ export function countValue(count: Pick<Count, 'format' | 'unit' | 'unitLabel' | 
   }
 }
 
+function valueParts(count: Count): string[] {
+  if (count.kind === 'add') return [`${countValue(count, count.total ?? 0)} so far`];
+  const parts = [count.total === null ? 'no reading yet' : `${countValue(count, count.total)} latest`];
+  if (count.start !== null) parts.push(`started ${countValue(count, count.start)}`);
+  return parts;
+}
+
 /** One line for a count: “Books · 26 so far · goal 24”, “Mile time · 9:48 latest · started 11:22 ·
  *  goal 7:30”, “Dinners · 3 so far · goal 1 each month”. */
 export function countLine(count: Count): string {
   const parts = [count.name ?? 'A count that couldn’t be read'];
-  if (count.kind === 'add') {
-    parts.push(`${countValue(count, count.total ?? 0)} so far`);
-  } else {
-    parts.push(count.total === null ? 'no reading yet' : `${countValue(count, count.total)} latest`);
-    if (count.start !== null) parts.push(`started ${countValue(count, count.start)}`);
-  }
+  const noneOpened = count.unreadable && count.entries.length === 0 && count.baseline === null;
+  if (!noneOpened) parts.push(...valueParts(count));
   if (count.goal !== null) {
     const each = count.goalEach ? ` each ${count.goalEach}` : '';
     parts.push(`goal ${countValue(count, count.goal)}${each}`);
   }
+  if (count.unreadable) parts.push('some of it couldn’t be read');
   return parts.join(' · ');
 }
