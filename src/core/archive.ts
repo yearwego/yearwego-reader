@@ -63,7 +63,9 @@ export type UnsealedArchive = {
 };
 
 async function readHeaderEntry(entry: ZipEntry): Promise<Uint8Array> {
-  if (entry.size > MAX_HEADER_BYTES) throw new ReaderError('not-a-backup', 'The header is too large.');
+  if (entry.size > MAX_HEADER_BYTES || entry.compressedSize > MAX_HEADER_BYTES) {
+    throw new ReaderError('not-a-backup', 'The header is too large.');
+  }
   try {
     return await entry.read();
   } catch (error) {

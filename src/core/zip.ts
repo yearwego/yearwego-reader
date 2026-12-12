@@ -1,4 +1,4 @@
-import { Inflate, inflateSync, Zip, ZipDeflate, ZipPassThrough } from 'fflate';
+import { Inflate, Zip, ZipDeflate, ZipPassThrough } from 'fflate';
 import { isOutOfMemory, ReaderError } from './errors';
 
 /** One file in a zip held in a Blob: a chosen file, or the opened inner zip. Its bytes are read
@@ -7,6 +7,8 @@ export type ZipEntry = {
   path: string;
   /** Uncompressed size, from the zip's directory. */
   size: number;
+  /** Size in the zip, from its directory. */
+  compressedSize: number;
   read: () => Promise<Uint8Array>;
   /** The uncompressed bytes in order, a slice at a time. */
   stream: (onData: (bytes: Uint8Array) => void) => Promise<void>;
@@ -54,6 +56,9 @@ export function asReaderError(error: unknown, onZipFailure: 'not-a-backup' | 'da
 }
 
 const SLICE_BYTES = 4 * 1024 * 1024;
+const INFLATE_PIECE_BYTES = 64 * 1024;
+/** Deflate can't expand a byte past about 1,032 times. */
+const MAX_DEFLATE_RATIO = 1032;
 const LOCAL_HEADER_BYTES = 30;
 const CENTRAL_HEADER_BYTES = 46;
 const END_BYTES = 22;
@@ -230,8 +235,20 @@ async function centralDirectory(blob: Blob): Promise<Located[]> {
   return located;
 }
 
+/** A piece at a time, so one push never unzips more than about 66 MB. */
+function pushInPieces(inflater: Inflate, bytes: Uint8Array, final: boolean): void {
+  let at = 0;
+  do {
+    const next = Math.min(bytes.length, at + INFLATE_PIECE_BYTES);
+    inflater.push(bytes.subarray(at, next), final && next === bytes.length);
+    at = next;
+  } while (at < bytes.length);
+}
+
 function entryFor(blob: Blob, located: Located): ZipEntry {
   const { path, localOffset, compressedSize } = located;
+
+  const tooLarge = () => new ZipFormatError(`${path} holds more than its recorded size.`);
 
   const checkReadable = () => {
     if (located.encrypted) throw new ZipFormatError(`${path} has a zip password.`);
@@ -256,7 +273,18 @@ function entryFor(blob: Blob, located: Located): ZipEntry {
         : await slice(blob, localOffset + start, localOffset + start + compressedSize);
     if (compressed.length !== compressedSize) throw new ZipFormatError(`${path} runs past the end of the file.`);
     if (located.method === STORED) return compressed;
-    return inflateSync(compressed, { out: new Uint8Array(located.size) });
+    if (located.size > compressedSize * MAX_DEFLATE_RATIO + 1024) {
+      throw new ZipFormatError(`${path} records a size its data can’t hold.`);
+    }
+    const out = new Uint8Array(located.size);
+    let written = 0;
+    const inflater = new Inflate((data) => {
+      if (written + data.length > out.length) throw tooLarge();
+      out.set(data, written);
+      written += data.length;
+    });
+    pushInPieces(inflater, compressed, true);
+    return out.subarray(0, written);
   };
 
   const stream = async (onData: (bytes: Uint8Array) => void): Promise<void> => {
@@ -268,14 +296,19 @@ function entryFor(blob: Blob, located: Located): ZipEntry {
       await streamBlob(blob.slice(start, end), onData);
       return;
     }
-    const inflater = new Inflate((data) => onData(data));
+    let written = 0;
+    const inflater = new Inflate((data) => {
+      written += data.length;
+      if (written > located.size) throw tooLarge();
+      onData(data);
+    });
     for (let at = start; at < end; at += SLICE_BYTES) {
       const next = Math.min(end, at + SLICE_BYTES);
-      inflater.push(await slice(blob, at, next), next === end);
+      pushInPieces(inflater, await slice(blob, at, next), next === end);
     }
   };
 
-  return { path, size: located.size, read, stream };
+  return { path, size: located.size, compressedSize, read, stream };
 }
 
 export async function isZip(blob: Blob): Promise<boolean> {
