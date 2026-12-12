@@ -41,6 +41,10 @@ export type Aim = {
   createdAt: number;
   reachedAt: number | null;
   closedAt: number | null;
+  /** The one the app is working on: the open milestone focused last (spec §10.3). */
+  current: boolean;
+  /** Its journey is set aside. */
+  setAside: boolean;
   /** The journey it belongs to; null when it is in none. */
   journeyName: string | null;
   /** Its counts (spec §10.6); empty when it has none. */
@@ -358,7 +362,10 @@ export class LogbookBuilder {
       (a, b) => (b.focusedAt ?? b.createdAt) - (a.focusedAt ?? a.createdAt),
     )[0];
     const ordered = current ? [current, ...aims.filter((aim) => aim !== current)] : aims;
-    return ordered.map(({ focusedAt: _f, setAside: _s, ...aim }) => aim);
+    return ordered.map((aim) => {
+      const { focusedAt: _f, ...rest } = aim;
+      return { ...rest, current: aim === current };
+    });
   }
 }
 

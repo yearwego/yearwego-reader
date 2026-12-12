@@ -44,6 +44,7 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 - When the computer runs out of memory during the passphrase step, or while the Logbook opens, the page says so and suggests closing other tabs.
 - A backup made by a newer YearWeGo whose tables this reader doesn’t know asks you to look for a newer copy of the reader.
 - Opening another backup while Download everything is working stops the download.
+- Where you’re headed shows the milestone you’re working on, and nothing when none is open. Other open milestones are marked Still open, and the download no longer calls a reached milestone replaced.
 
 ## 2026-11-12
 

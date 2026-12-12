@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   openBackup,
   unsealArchive,
+  type OpenedBackup,
   type UnsealedArchive,
 } from "../src/core";
 import { ready } from "../src/core/crypto";
@@ -98,6 +99,83 @@ describe("milestones in more than one journey", () => {
     });
     const opened = await openBackup([file], PASSPHRASE, { loadSql });
     expect(opened.aims[0]!.journeyName).toBe("Learn to swim 🏊");
+    opened.close();
+  });
+
+  const exportsOf = (opened: OpenedBackup) => {
+    const source: ExportSource = {
+      backupCreatedAt: null,
+      appVersion: null,
+      clock: opened.clock,
+      aims: opened.aims,
+      days: [],
+      journeys: [],
+      weeks: [],
+      extras: [],
+      problems: [],
+      decryptAudio: async () => null,
+    };
+    return {
+      markdown: buildMarkdown(source, new Map()),
+      json: JSON.parse(buildJson(source, new Map())),
+    };
+  };
+
+  it("shows no milestone as current when every journey is set aside", async () => {
+    const file = await withDatabase(GOLDEN, archive, (run) => {
+      twoJourneys(run);
+      run("UPDATE journeys SET set_aside_at = 1");
+    });
+    const opened = await openBackup([file], PASSPHRASE, { loadSql });
+    expect(opened.aims.some((aim) => aim.current)).toBe(false);
+    expect(opened.aims.every((aim) => aim.setAside)).toBe(true);
+    const { markdown, json } = exportsOf(opened);
+    expect(markdown).not.toContain("### Now");
+    expect(markdown).toContain("### Set aside · Running");
+    expect(
+      json.whereYoureHeaded.every(
+        (aim: { current: boolean; setAside: boolean }) =>
+          !aim.current && aim.setAside,
+      ),
+    ).toBe(true);
+    opened.close();
+  });
+
+  it("shows no milestone as current when every one is reached", async () => {
+    const file = await withDatabase(GOLDEN, archive, (run) => {
+      run("UPDATE milestones SET reached_at = created_at + 1, closed_at = created_at + 2");
+    });
+    const opened = await openBackup([file], PASSPHRASE, { loadSql });
+    expect(opened.aims.some((aim) => aim.current)).toBe(false);
+    const { markdown, json } = exportsOf(opened);
+    expect(markdown).not.toContain("### Now");
+    expect(markdown).not.toContain("replaced");
+    expect(markdown).toContain("### Earlier · Running");
+    expect(
+      json.whereYoureHeaded.map(
+        (aim: { current: boolean; replacedAt: string | null; closedAt: string | null }) => [
+          aim.current,
+          aim.replacedAt,
+          aim.closedAt !== null,
+        ],
+      ),
+    ).toEqual([
+      [false, null, true],
+      [false, null, true],
+    ]);
+    opened.close();
+  });
+
+  it("marks a second open milestone Open, and only the focused one current", async () => {
+    const opened = await openBackup(
+      [await withDatabase(GOLDEN, archive, twoJourneys)],
+      PASSPHRASE,
+      { loadSql },
+    );
+    expect(opened.aims.map((aim) => aim.current)).toEqual([true, false]);
+    const { markdown } = exportsOf(opened);
+    expect(markdown.match(/### Now/g)).toHaveLength(1);
+    expect(markdown).toContain("### Open · Learn to swim 🏊");
     opened.close();
   });
 });

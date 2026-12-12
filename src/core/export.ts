@@ -155,11 +155,11 @@ export async function buildExport(source: ExportSource): Promise<Blob> {
   return zip.finish();
 }
 
-/** The first is the one the app was working on; from 2026-11-20 others can be open beside it. */
-function aimLabel(aim: Aim, index: number): string {
-  if (aim.closedAt !== null || (index > 0 && aim.reachedAt !== null))
-    return "Earlier";
-  return index === 0 ? "Now" : "Open";
+function aimLabel(aim: Aim): string {
+  if (aim.current) return "Now";
+  if (aim.reachedAt !== null || aim.closedAt !== null) return "Earlier";
+  if (aim.setAside) return "Set aside";
+  return "Open";
 }
 
 export function buildMarkdown(
@@ -176,11 +176,13 @@ export function buildMarkdown(
 
   out.push("## Where you’re headed", "");
   if (source.aims.length === 0) out.push("_Nothing saved here._", "");
-  source.aims.forEach((aim, index) => {
+  source.aims.forEach((aim) => {
     const status: string[] = [`Set ${source.clock.longDate(aim.createdAt)}`];
     if (aim.reachedAt) status.push(`you got there ${source.clock.longDate(aim.reachedAt)}`);
-    if (aim.closedAt) status.push(`replaced ${source.clock.longDate(aim.closedAt)}`);
-    const heading = [aimLabel(aim, index), aim.journeyName]
+    // Only archives from before 2026-11-20 close a milestone without reaching it (spec §10.3).
+    if (aim.closedAt && aim.reachedAt === null)
+      status.push(`replaced ${source.clock.longDate(aim.closedAt)}`);
+    const heading = [aimLabel(aim), aim.journeyName]
       .filter(Boolean)
       .join(" · ");
     out.push(`### ${heading}`, "", `${status.join("; ")}.`, "");
@@ -310,8 +312,9 @@ export function buildJson(
         appVersion: source.appVersion,
         timeZone: source.clock.zone,
       },
-      whereYoureHeaded: source.aims.map((aim, index) => ({
-        current: index === 0 && aim.closedAt === null,
+      whereYoureHeaded: source.aims.map((aim) => ({
+        current: aim.current,
+        setAside: aim.setAside,
         journey: aim.journeyName,
         photo: aim.photo
           ? { of: aim.photo.of, file: written.get(aim.photo.id) ?? null }
@@ -338,7 +341,8 @@ export function buildJson(
         })),
         setAt: iso(aim.createdAt),
         reachedAt: iso(aim.reachedAt),
-        replacedAt: iso(aim.closedAt),
+        closedAt: iso(aim.closedAt),
+        replacedAt: aim.reachedAt === null ? iso(aim.closedAt) : null,
         entry: entryJson(aim.entry, written),
       })),
       journeys: source.journeys.map((journey) => ({

@@ -574,10 +574,11 @@ function countsFor(aim: Aim): HTMLElement | null {
   );
 }
 
-function currentAimCard(backup: OpenedBackup, aim: Aim | undefined): HTMLElement {
+function currentAimCard(backup: OpenedBackup, aim: Aim | undefined, anySaved: boolean): HTMLElement {
   const label = h('h2', { class: 'aim-label', id: 'aim-label' }, icon('navigation'), 'Where you’re headed');
   if (!aim) {
-    return h('article', { class: 'aim-card', 'aria-labelledby': 'aim-label' }, label, h('p', { class: 'missing' }, 'Nothing saved here.'));
+    const empty = anySaved ? 'No milestone is open.' : 'Nothing saved here.';
+    return h('article', { class: 'aim-card', 'aria-labelledby': 'aim-label' }, label, h('p', { class: 'missing' }, empty));
   }
   return h(
     'article',
@@ -591,22 +592,25 @@ function currentAimCard(backup: OpenedBackup, aim: Aim | undefined): HTMLElement
   );
 }
 
+/** Why a milestone that isn’t the current one is still unreached; null once it is reached or closed. */
+function openStatus(aim: Aim): string | null {
+  if (aim.reachedAt !== null || aim.closedAt !== null) return null;
+  return aim.setAside ? 'Journey set aside' : 'Still open';
+}
+
 function earlierAimCard(backup: OpenedBackup, aim: Aim): HTMLElement {
+  const status = openStatus(aim);
+  const kind = status ? 'Open milestone' : 'Where you were headed';
   return h(
     'article',
     { class: 'entry-card' },
     coverPhotoFor(aim),
-    h(
-      'p',
-      { class: 'caption' },
-      aim.journeyName
-        ? `${aim.journeyName} · ${backup.clock.shortDate(aim.createdAt)}`
-        : `Where you were headed · ${backup.clock.shortDate(aim.createdAt)}`,
-    ),
+    h('p', { class: 'caption' }, `${aim.journeyName ?? kind} · ${backup.clock.shortDate(aim.createdAt)}`),
     wordsFor(aim.entry),
-    playerFor(backup, aim.entry, `where you were headed, set ${backup.clock.longDate(aim.createdAt)}`),
+    playerFor(backup, aim.entry, `${kind.toLowerCase()}, set ${backup.clock.longDate(aim.createdAt)}`),
     countsFor(aim),
     aim.reachedAt ? h('p', { class: 'reached' }, `Reached ${backup.clock.shortDate(aim.reachedAt)}`) : null,
+    status ? h('p', { class: 'open-line' }, status) : null,
   );
 }
 
@@ -768,7 +772,8 @@ function renderLogbook(backup: OpenedBackup) {
   anotherButton.addEventListener('click', renderStart);
   renderTop(h('div', { class: 'topbar-actions' }, anotherButton, downloadButton));
 
-  const [current, ...earlier] = backup.aims;
+  const current = backup.aims.find((aim) => aim.current);
+  const earlier = backup.aims.filter((aim) => aim !== current);
   const heading = h('h1', { class: 'display', tabindex: '-1' }, 'Your Logbook');
 
   const head = h(
@@ -791,7 +796,7 @@ function renderLogbook(backup: OpenedBackup) {
   const aims = h(
     'aside',
     { class: 'aims' },
-    currentAimCard(backup, current),
+    currentAimCard(backup, current, backup.aims.length > 0),
     earlier.length > 0 ? h('h2', { class: 'earlier-label' }, 'Earlier') : null,
     ...earlier.map((aim) => earlierAimCard(backup, aim)),
     backup.journeys.length > 0 ? h('h2', { class: 'earlier-label' }, 'Journeys') : null,
