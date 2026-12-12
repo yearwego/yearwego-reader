@@ -19,5 +19,9 @@ describe('questions (spec §10.4)', () => {
   it('falls back from the flow and type when the key is missing', () => {
     expect(questionFor(null, 'core', 'celebration')).toBe('What are you proud of?');
     expect(questionFor(null, 'aim', 'goal')).toBe('I want…');
+    expect(questionFor(null, 'aim', 'why')).toBe('Why does it matter to you?');
+    expect(questionFor(null, 'aim', 'set_aside')).toBe('Why are you setting it aside?');
+    expect(questionFor(null, 'week', 'reflection')).toBe('What stood out this week?');
+    expect(questionFor(null, 'week', 'hardest_part')).toBe('What feels hardest to start?');
   });
 });

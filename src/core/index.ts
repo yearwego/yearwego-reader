@@ -4,7 +4,7 @@ import { BackupDatabase, type SqlLoader } from './database';
 import { ReaderError } from './errors';
 import { buildExport } from './export';
 import { KeyRing, unlockRootKey } from './keys';
-import { LogbookBuilder, type Aim, type Day, type Entry } from './logbook';
+import { everyEntry, LogbookBuilder, type Aim, type Day, type Entry, type Journey, type Week } from './logbook';
 import type { IntegrityReport } from './manifest';
 import { readEntryOrNull, type ZipEntries } from './zip';
 
@@ -16,7 +16,8 @@ export type { SqlLoader } from './database';
 export { ReaderError } from './errors';
 export type { ReaderErrorCode } from './errors';
 export { localDate, longDate, outcomeWords, timeOfDay } from './export';
-export type { Aim, Day, Entry, Outcome } from './logbook';
+export { everyEntry } from './logbook';
+export type { Aim, Day, Entry, Journey, Logbook, Outcome, Week } from './logbook';
 export { countLine, countValue } from './counts';
 export type { Count, CountEntry, CountFormat, CountKind } from './counts';
 export { coverPhotoPosition } from './photos';
@@ -35,6 +36,10 @@ export type OpenedBackup = {
   integrity: IntegrityReport;
   aims: Aim[];
   days: Day[];
+  journeys: Journey[];
+  weeks: Week[];
+  /** Finished recordings shown nowhere else: an earlier take of a milestone said again, an extra take. */
+  extras: Entry[];
   /** Reads the recording from the backup only now, so nothing waits in memory unplayed. */
   decryptAudio: (entry: Entry) => Promise<AudioResult>;
   /** The zip to download, written a file at a time into a Blob. */
@@ -83,6 +88,12 @@ export async function unlockBackup(
   const builder = new LogbookBuilder(db, keys, archive.entries, await readPhotoFiles(archive.entries));
   const aims = builder.aims();
   const days = builder.days();
+  const journeys = builder.journeys();
+  const weeks = builder.weeks();
+  const listed = new Set(
+    everyEntry({ aims, days, journeys, weeks, extras: [] }).map(({ entry }) => entry.recordingId),
+  );
+  const extras = builder.extras(listed);
 
   const decryptAudio = async (entry: Entry): Promise<AudioResult> => {
     if (!entry.audioPath) return { ok: false, reason: 'not-ours' };
@@ -110,6 +121,9 @@ export async function unlockBackup(
     integrity: archive.integrity,
     aims,
     days,
+    journeys,
+    weeks,
+    extras,
     decryptAudio,
     exportAll: () =>
       buildExport({
@@ -117,6 +131,9 @@ export async function unlockBackup(
         appVersion: info.appVersion,
         aims,
         days,
+        journeys,
+        weeks,
+        extras,
         problems: archive.integrity.problems,
         decryptAudio: async (entry): Promise<DecryptedAudio | null> => {
           const result = await decryptAudio(entry);

@@ -15,7 +15,7 @@ Open a YearWeGo backup on your own computer, without the app. You get your Logbo
 4. Read and play your entries, or select **Download everything** for one zip with:
    - `recordings/<date>-<kind>.aac`, every recording as an AAC audio file;
    - `covers/<date>-journey.jpg` and `covers/<date>-milestone.jpg`, each photo you chose as a cover, as a JPEG image;
-   - `logbook.md`, every day in words, newest first, with where you’re headed at the top;
+   - `logbook.md`, everything in words: where you’re headed and your journeys, every day, newest first, then your weeks and any other recordings;
    - `logbook.json`, the same as plain JSON.
 
 If something unzipped your backup into two files (`….yearwego.header.json` and `….yearwego.data.encrypted`), choose both at once.

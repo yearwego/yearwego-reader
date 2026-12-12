@@ -6,6 +6,9 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 
 ### Added
 
+- Shows your journeys, each with why it matters and, when you set it aside, why. A journey with no milestone yet shows too.
+- Shows Your week: what stood out, and what feels hardest to start.
+- Other recordings lists any take not shown elsewhere, such as an earlier take of a milestone you said again. The download saves all of these, as audio and in words.
 - Backups from the app’s journeys build show each milestone’s journey, and Where you’re headed is the milestone the app was working on. The download names each milestone’s journey too, with the others still open marked Open.
 - Shows the photos you chose as covers in backups from the newest YearWeGo builds. Each milestone shows its own photo, or its journey’s, placed as you placed it in the app. The download saves each photo once, as a JPEG under `covers/`, and names it beside its milestone.
 - Each milestone shows its counts, such as books read or a mile time, with the total or the latest reading, where it started, and its goal, in all or for each week or month. The download lists every count and each number entered, with the day, whether it came from a check-in, and the note you wrote beside it.

@@ -121,6 +121,7 @@ describe('the golden archive made by the app’s backup code', () => {
 
     const markdown = new TextDecoder().decode(files['logbook.md']);
     expect(markdown).toContain('## Where you’re headed');
+    expect(markdown).toContain('## Journeys');
     expect(markdown).toContain('> Ran the whole thing without stopping.');
     expect(markdown).toContain('**Did you do it?** Didn’t');
 

@@ -64,6 +64,9 @@ describe("milestones in more than one journey", () => {
       appVersion: null,
       aims: opened.aims,
       days: [],
+      journeys: [],
+      weeks: [],
+      extras: [],
       problems: [],
       decryptAudio: async () => null,
     };

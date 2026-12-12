@@ -18,7 +18,16 @@ const QUESTION_BY_KEY: Record<string, string> = {
   'week.hardest': 'What feels hardest to start?',
 };
 
+function weekKey(recordingType: string): string | null {
+  if (recordingType === 'reflection') return 'week.stoodOut';
+  if (recordingType === 'hardest_part') return 'week.hardest';
+  return null;
+}
+
 function fallbackKey(flow: string, recordingType: string): string | null {
+  if (recordingType === 'why') return 'journey.why';
+  if (recordingType === 'set_aside') return 'journey.setAside';
+  if (flow === 'week') return weekKey(recordingType);
   if (flow === 'aim') return recordingType === 'goal' ? 'aim.want' : null;
   if (flow !== 'core') return null;
   if (recordingType === 'goal') return 'core.setGoal';

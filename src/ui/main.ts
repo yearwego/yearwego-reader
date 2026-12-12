@@ -14,8 +14,10 @@ import {
   type AudioResult,
   type Day,
   type Entry,
+  type Journey,
   type OpenedBackup,
   type ProgressStep,
+  type Week,
 } from '../core';
 import licenses from 'virtual:licenses';
 import { h, nextPaint } from './dom';
@@ -678,6 +680,48 @@ function dayCard(backup: OpenedBackup, day: Day): HTMLElement {
   return h('article', { class: 'day', 'aria-label': date }, h('h3', { class: 'day-label' }, date), h('div', {}, ...rows));
 }
 
+/** A take's caption, words, and player. The spoken label names the kind and the date, never the person's words. */
+function takeRows(backup: OpenedBackup, entry: Entry | null, label: string): (HTMLElement | null)[] {
+  if (!entry) return [];
+  const spoken = `${label.charAt(0).toLowerCase()}${label.slice(1)}, ${longDate(entry.createdAt)}`;
+  return [
+    h('p', { class: 'caption' }, `${label} · ${shortDate(entry.createdAt)}`),
+    wordsFor(entry),
+    playerFor(backup, entry, spoken),
+  ];
+}
+
+function journeyCard(backup: OpenedBackup, journey: Journey): HTMLElement {
+  return h(
+    'article',
+    { class: 'entry-card' },
+    h('p', { class: 'caption' }, journey.name ?? 'Journey'),
+    journey.setAsideAt === null ? null : h('p', { class: 'meta' }, `Set aside ${shortDate(journey.setAsideAt)}`),
+    ...takeRows(backup, journey.why, 'Why it matters'),
+    ...takeRows(backup, journey.setAsideReason, 'Why you set it aside'),
+  );
+}
+
+function weekCard(backup: OpenedBackup, week: Week): HTMLElement {
+  const date = longDate(week.createdAt);
+  return h(
+    'article',
+    { class: 'day week', 'aria-label': date },
+    h('h3', { class: 'day-label' }, date),
+    h(
+      'div',
+      { class: 'entry-card' },
+      ...takeRows(backup, week.stoodOut, 'What stood out this week'),
+      ...takeRows(backup, week.hardest, 'What feels hardest to start'),
+    ),
+  );
+}
+
+function extraCard(backup: OpenedBackup, entry: Entry): HTMLElement {
+  const label = (entry.question ?? 'Extra take').replace(/\?$/, '');
+  return h('article', { class: 'entry-card extra' }, ...takeRows(backup, entry, label));
+}
+
 function problemsNotice(backup: OpenedBackup): HTMLElement | null {
   if (backup.integrity.ok) return null;
   return h(
@@ -757,6 +801,8 @@ function renderLogbook(backup: OpenedBackup) {
     currentAimCard(backup, current),
     earlier.length > 0 ? h('h2', { class: 'earlier-label' }, 'Earlier') : null,
     ...earlier.map((aim) => earlierAimCard(backup, aim)),
+    backup.journeys.length > 0 ? h('h2', { class: 'earlier-label' }, 'Journeys') : null,
+    ...backup.journeys.map((journey) => journeyCard(backup, journey)),
   );
   const days = h(
     'section',
@@ -764,6 +810,10 @@ function renderLogbook(backup: OpenedBackup) {
     h('h2', { class: 'section-title', id: 'days-title' }, 'Days'),
     backup.days.length === 0 ? h('p', { class: 'meta' }, 'No days in this backup.') : null,
     ...backup.days.map((day) => dayCard(backup, day)),
+    backup.weeks.length > 0 ? h('h2', { class: 'section-title' }, 'Your weeks') : null,
+    ...backup.weeks.map((week) => weekCard(backup, week)),
+    backup.extras.length > 0 ? h('h2', { class: 'section-title' }, 'Other recordings') : null,
+    ...backup.extras.map((entry) => extraCard(backup, entry)),
   );
 
   app.replaceChildren(head, h('div', { class: 'columns' }, aims, days));

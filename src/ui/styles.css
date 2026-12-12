@@ -814,6 +814,10 @@ button:disabled {
   color: var(--dim);
 }
 
+.week .day-label {
+  padding-left: 0;
+}
+
 .rail-row {
   display: grid;
   grid-template-columns: 20px minmax(0, 1fr);
@@ -887,6 +891,14 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.extra {
+  margin-bottom: 12px;
+}
+
+.entry-card > .caption:not(:first-child) {
+  margin-top: 8px;
 }
 
 .caption {
