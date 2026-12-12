@@ -13,6 +13,7 @@ import {
   type UnsealedArchive,
 } from '../src/core';
 import { ready } from '../src/core/crypto';
+import { BackupDatabase, type SqlLoader } from '../src/core/database';
 import {
   archiveKey,
   asFile,
@@ -598,5 +599,44 @@ describe('the inner zip sealed in chunks (spec §5.2)', () => {
     const sealed = sealInSmallChunks();
     sealed[4] = 2;
     await expectReaderError(unsealArchive([withSealed(GOLDEN, sealed)], 'not-the-passphrase'), 'unsupported-version');
+  });
+});
+
+describe('when this computer runs out of memory', () => {
+  it('says so when the passphrase step can’t get its memory', async () => {
+    await ready();
+    const real = sodium.crypto_pwhash;
+    const refused = vi.spyOn(sodium, 'crypto_pwhash').mockImplementation(() => {
+      throw new Error('invalid usage');
+    });
+    try {
+      await expectReaderError(unsealArchive([fixture(GOLDEN)], PASSPHRASE), 'out-of-memory');
+      refused.mockReset();
+      refused.mockImplementationOnce(real).mockImplementation(() => {
+        throw new Error('invalid usage');
+      });
+      await expectReaderError(openBackup([fixture(GOLDEN)], PASSPHRASE, { loadSql }), 'out-of-memory');
+    } finally {
+      refused.mockRestore();
+    }
+  });
+
+  it('says so when the database can’t get its memory, and calls anything else damage', async () => {
+    const loaderThrowing = (error: Error) =>
+      (async () => ({
+        Database: class {
+          constructor() {
+            throw error;
+          }
+        },
+      })) as unknown as SqlLoader;
+    await expectReaderError(
+      BackupDatabase.open(loaderThrowing(new RangeError('Array buffer allocation failed')), new Uint8Array(1)),
+      'out-of-memory',
+    );
+    await expectReaderError(
+      BackupDatabase.open(loaderThrowing(new Error('file is not a database')), new Uint8Array(1)),
+      'damaged',
+    );
   });
 });

@@ -1,5 +1,5 @@
 import sodium from 'libsodium-wrappers-sumo';
-import { isOutOfMemory } from './errors';
+import { isOutOfMemory, ReaderError } from './errors';
 
 export type KdfParams = {
   keyLength: number;
@@ -39,14 +39,22 @@ export function isSupportedKdf(params: unknown): params is KdfParams {
 }
 
 export function deriveKey(passphrase: string, salt: Uint8Array, params: KdfParams): Uint8Array {
-  return sodium.crypto_pwhash(
-    params.keyLength,
-    passphrase,
-    salt,
-    params.opsLimit,
-    params.memLimit,
-    params.algorithm,
-  );
+  if (salt.length !== sodium.crypto_pwhash_SALTBYTES) {
+    throw new ReaderError('damaged', 'The key-stretching salt is the wrong length.');
+  }
+  try {
+    return sodium.crypto_pwhash(
+      params.keyLength,
+      passphrase,
+      salt,
+      params.opsLimit,
+      params.memLimit,
+      params.algorithm,
+    );
+  } catch (error) {
+    // The settings and the salt are checked before this, so a failure here is memory.
+    throw new ReaderError('out-of-memory', error instanceof Error ? error.message : String(error));
+  }
 }
 
 const PACKED_MAGIC = [0x59, 0x57, 0x47, 0x31];

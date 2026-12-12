@@ -41,6 +41,7 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 - A backup file that didn’t finish copying or downloading is called incomplete, with what to do next.
 - Choosing one of a backup’s two unzipped files, or dropping the folder that holds them, says to choose both.
 - When your browser can’t read the file, the reader says so, and Download everything stops instead of leaving recordings out.
+- When the computer runs out of memory during the passphrase step, or while the Logbook opens, the page says so and suggests closing other tabs.
 
 ## 2026-11-12
 

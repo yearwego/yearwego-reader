@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ReaderError } from '../src/core';
+import { isOutOfMemory } from '../src/core/errors';
 
 describe('what each failure says', () => {
   it('names an incomplete file, one of two files, an older backup, and a file the browser can’t read', () => {
@@ -21,5 +22,11 @@ describe('what each failure says', () => {
     expect(new ReaderError('out-of-memory').message).toBe(
       'This computer ran out of memory for this page. Close other tabs and windows, then try again. A backup with years of recordings needs a few gigabytes free.',
     );
+  });
+
+  it('names libsodium’s allocation failure as out of memory', () => {
+    expect(isOutOfMemory({ message: '_malloc() failed', length: 1048592 })).toBe(true);
+    expect(isOutOfMemory({})).toBe(false);
+    expect(isOutOfMemory(new Error('invalid usage'))).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 import type { Database, SqlJsStatic, SqlValue } from 'sql.js';
-import { ReaderError } from './errors';
+import { isOutOfMemory, ReaderError } from './errors';
 
 export type SqlLoader = () => Promise<SqlJsStatic>;
 
@@ -19,6 +19,7 @@ export class BackupDatabase {
       db = new SQL.Database(bytes);
       db.exec('SELECT count(*) FROM sqlite_master');
     } catch (error) {
+      if (isOutOfMemory(error)) throw new ReaderError('out-of-memory', String(error));
       throw new ReaderError('damaged', `The database did not open: ${String(error)}`);
     }
     return new BackupDatabase(db);

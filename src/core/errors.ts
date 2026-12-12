@@ -43,6 +43,12 @@ export class ReaderError extends Error {
 
 export function isOutOfMemory(error: unknown): boolean {
   if (error instanceof RangeError) return true;
-  const text = String(error instanceof Error ? error.message : error);
-  return /out of memory|Cannot enlarge memory|allocation failed|Aborted\(OOM\)/i.test(text);
+  return /out of memory|Cannot enlarge memory|allocation failed|Aborted\(OOM\)|_malloc\(\) failed/i.test(messageOf(error));
+}
+
+function messageOf(error: unknown): string {
+  if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') {
+    return error.message;
+  }
+  return String(error);
 }
