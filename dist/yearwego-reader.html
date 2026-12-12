@@ -505,13 +505,14 @@ Ophir LOJKINE <pere.jobs@gmail.com> (https://github.com/lovasoa)
 @kaizhu256
 @brodybits
 -->
-<html lang="en">
+<html lang="en" translate="no" class="notranslate">
   <head>
     <meta charset="utf-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src blob:; connect-src 'none'; form-action 'none'; base-uri 'none'" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <meta name="referrer" content="no-referrer" />
+    <meta name="google" content="notranslate" />
     <title>YearWeGo Reader</title>
     <link
       rel="icon"
@@ -4959,7 +4960,11 @@ var MESSAGES = {
 	"unsupported-version": "This backup was made by a newer version of YearWeGo than this reader understands. Look for a newer copy of the reader.",
 	"wrong-passphrase": "That passphrase didn’t open this backup. Check each word and the dashes between them, then try again. If it’s right, the file may be damaged.",
 	damaged: "Part of this backup is damaged and can’t be read.",
-	"out-of-memory": "This computer ran out of memory for this page. Close other tabs and windows, then try again."
+	"out-of-memory": "This computer ran out of memory for this page. Close other tabs and windows, then try again. A backup with years of recordings needs a few gigabytes free.",
+	incomplete: "This copy of your backup is incomplete, so it can’t be opened. Copy or download the file again, then choose the new copy.",
+	"needs-both-files": "That’s one of your backup’s two files. Choose both at once: the one that ends in .yearwego.header.json and the one that ends in .yearwego.data.encrypted.",
+	"older-backup": "This backup was made by an earlier test build of YearWeGo, and it no longer opens. Make a new backup in the app.",
+	"unreadable-file": "Your browser couldn’t read the file. Check that it’s on this computer and that there’s free disk space and memory, then try again."
 };
 var ReaderError = class extends Error {
 	code;
@@ -6197,8 +6202,17 @@ var ZipFormatError = class extends Error {
 		this.name = "ZipFormatError";
 	}
 };
-/** fflate marks its own errors with a numeric `code`. */
+/** The zip stops before its end: a copy or download that didn't finish. */
+var ZipIncompleteError = class extends ZipFormatError {
+	constructor(message) {
+		super(message);
+		this.name = "ZipIncompleteError";
+	}
+};
+/** fflate marks its own errors with a numeric `code`. A DOMException has one too, and is the
+*  browser's, not the zip's. */
 function isFlateError(error) {
+	if (typeof DOMException !== "undefined" && error instanceof DOMException) return false;
 	return error instanceof Error && typeof error.code === "number";
 }
 function isZipFailure(error) {
@@ -6209,6 +6223,7 @@ function isZipFailure(error) {
 function asReaderError(error, onZipFailure) {
 	if (error instanceof ReaderError) return error;
 	if (isOutOfMemory(error)) return new ReaderError("out-of-memory");
+	if (error instanceof ZipIncompleteError && onZipFailure === "not-a-backup") return new ReaderError("incomplete", error.message);
 	if (isZipFailure(error)) return new ReaderError(onZipFailure, error.message);
 	return error;
 }
@@ -6233,8 +6248,13 @@ var SIGNATURE = {
 	zip64Locator: 117853008,
 	zip64End: 101075792
 };
+/** Every read of a chosen file or the opened inner zip goes through here. */
 async function slice(blob, start, end) {
-	return new Uint8Array(await blob.slice(start, end).arrayBuffer());
+	try {
+		return new Uint8Array(await blob.slice(start, end).arrayBuffer());
+	} catch (error) {
+		throw new ReaderError(isOutOfMemory(error) ? "out-of-memory" : "unreadable-file", String(error));
+	}
 }
 /** The whole Blob, a slice at a time. */
 async function streamBlob(blob, onData) {
@@ -6278,7 +6298,7 @@ function decodeName(bytes, utf8) {
 }
 function findEnd(tail) {
 	for (let at = tail.length - END_BYTES; at >= 0; at -= 1) if (tail[at] === 80 && tail[at + 1] === 75 && tail[at + 2] === 5 && tail[at + 3] === 6) return at;
-	throw new ZipFormatError("This isn’t a complete zip file.");
+	throw new ZipIncompleteError("This isn’t a complete zip file.");
 }
 async function zip64End(blob, endOffset) {
 	if (endOffset < ZIP64_LOCATOR_BYTES) throw new ZipFormatError("The zip’s 64-bit directory is missing.");
@@ -6671,14 +6691,14 @@ var SealedStreamOpener = class {
 	}
 	/** Call once the last byte has arrived. */
 	finish() {
-		if (!this.streamNonce) throw new ReaderError("damaged", "The encrypted data is too short.");
-		if (!this.finished) throw new ReaderError("damaged", "This backup ends before its final chunk.");
+		if (!this.streamNonce) throw new ReaderError("incomplete", "The encrypted data is too short.");
+		if (!this.finished) throw new ReaderError("incomplete", "This backup ends before its final chunk.");
 	}
 	/** False until the whole header has arrived. */
 	readHeader() {
 		if (this.queue.length >= MAGIC_BYTES) {
 			const magic = this.queue.peek(MAGIC_BYTES);
-			if (startsWith$1(magic, ONE_PIECE_MAGIC)) throw new ReaderError("not-a-backup", "Sealed in one piece, as the app did up to 1.0.0 (20). This reader opens only backups sealed in chunks.");
+			if (startsWith$1(magic, ONE_PIECE_MAGIC)) throw new ReaderError("older-backup", "Sealed in one piece, as the app did up to 1.0.0 (20). This reader opens only backups sealed in chunks.");
 			if (!startsWith$1(magic, STREAM_MAGIC)) throw new ReaderError("not-a-backup", "The encrypted data is not a YearWeGo stream.");
 		}
 		if (this.queue.length < HEADER_BYTES$1) return false;
@@ -6719,23 +6739,29 @@ async function readHeaderEntry(entry) {
 }
 async function readHeaderFile(blob) {
 	if (blob.size > MAX_HEADER_BYTES) throw new ReaderError("not-a-backup", "The header is too large.");
-	return new Uint8Array(await blob.arrayBuffer());
+	return slice(blob, 0, blob.size);
 }
 /** One zip, or its two files after something unzipped it. */
 async function locateArchiveParts(files) {
 	let headerBytes = null;
 	let sealed = null;
+	let looseParts = 0;
 	for (const file of files) if (await isZip(file.blob)) {
 		const entries = await readZip(file.blob, "not-a-backup");
 		const headerEntry = findBySuffix(entries, HEADER_SUFFIX);
 		if (!headerBytes && headerEntry) headerBytes = await readHeaderEntry(headerEntry);
 		sealed ??= findBySuffix(entries, SEALED_SUFFIX);
-	} else if (file.name.endsWith(HEADER_SUFFIX) || file.name.endsWith(".json")) headerBytes ??= await readHeaderFile(file.blob);
-	else if (file.name.endsWith(SEALED_SUFFIX) || file.name.endsWith(".encrypted")) {
+	} else if (file.name.endsWith(HEADER_SUFFIX) || file.name.endsWith(".json")) {
+		if (headerBytes) continue;
+		headerBytes = await readHeaderFile(file.blob);
+		if (file.name.endsWith(HEADER_SUFFIX)) looseParts += 1;
+	} else if (file.name.endsWith(SEALED_SUFFIX) || file.name.endsWith(".encrypted")) {
+		if (sealed) continue;
 		const blob = file.blob;
-		sealed ??= { stream: (onData) => streamBlob(blob, onData) };
+		sealed = { stream: (onData) => streamBlob(blob, onData) };
+		if (file.name.endsWith(SEALED_SUFFIX)) looseParts += 1;
 	}
-	if (!headerBytes || !sealed) throw new ReaderError("not-a-backup");
+	if (!headerBytes || !sealed) throw new ReaderError(looseParts === 1 ? "needs-both-files" : "not-a-backup");
 	return {
 		header: parseHeader(headerBytes),
 		sealed
@@ -6981,6 +7007,78 @@ function asNumber(value) {
 function asBytes(value) {
 	return value instanceof Uint8Array ? value : null;
 }
+// src/core/clock.ts
+var OFFSET_AT_END = /(Z|[+-]\d{2}:\d{2})$/;
+var pad = (value) => String(value).padStart(2, "0");
+function offsetMinutes(text) {
+	if (text === "Z") return 0;
+	const sign = text.startsWith("-") ? -1 : 1;
+	const [hours = 0, minutes = 0] = text.slice(1).split(":").map(Number);
+	return sign * (hours * 60 + minutes);
+}
+function offsetText(minutes) {
+	const sign = minutes < 0 ? "-" : "+";
+	const size = Math.abs(minutes);
+	return `${sign}${pad(Math.floor(size / 60))}:${pad(size % 60)}`;
+}
+function computerZone() {
+	return Intl.DateTimeFormat().resolvedOptions().timeZone || "this computer";
+}
+/** `offset` in minutes east of UTC; `null` reads the computer’s own zone. */
+function buildClock(offset) {
+	const fromBackup = offset !== null;
+	const shift = (offset ?? 0) * 6e4;
+	const timeZone = fromBackup ? "UTC" : void 0;
+	const at = (ms) => new Date(ms + shift);
+	const year = (ms) => fromBackup ? at(ms).getUTCFullYear() : at(ms).getFullYear();
+	return {
+		day(ms) {
+			const date = at(ms);
+			if (fromBackup) return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
+			return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+		},
+		longDate(ms) {
+			return at(ms).toLocaleDateString("en-US", {
+				weekday: "long",
+				year: "numeric",
+				month: "long",
+				day: "numeric",
+				timeZone
+			});
+		},
+		shortDate(ms, now = Date.now()) {
+			const options = {
+				month: "short",
+				day: "numeric",
+				timeZone
+			};
+			if (year(ms) !== year(now)) options.year = "numeric";
+			return at(ms).toLocaleDateString("en-US", options);
+		},
+		timeOfDay(ms) {
+			return at(ms).toLocaleTimeString("en-US", {
+				hour: "numeric",
+				minute: "2-digit",
+				timeZone
+			});
+		},
+		zone: offset === null ? computerZone() : `UTC${offsetText(offset)}`,
+		fromBackup
+	};
+}
+/** The computer’s zone when it had the backup’s offset when the backup was made, else the backup’s offset. */
+function clockFor(backupCreatedAt) {
+	const made = backupCreatedAt ? Date.parse(backupCreatedAt) : NaN;
+	const match = backupCreatedAt?.match(OFFSET_AT_END);
+	if (!match || Number.isNaN(made)) return buildClock(null);
+	const offset = offsetMinutes(match[1]);
+	if (-new Date(made).getTimezoneOffset() === offset) return buildClock(null);
+	return buildClock(offset);
+}
+function zoneSentence(clock) {
+	if (clock.fromBackup) return `Days and times are shown in the time zone this backup was made in (${clock.zone}).`;
+	return `Days and times are shown in this computer’s time zone (${clock.zone}).`;
+}
 // src/core/counts.ts
 var FORMATS = /* @__PURE__ */ new Set([
 	"number",
@@ -6990,11 +7088,6 @@ var FORMATS = /* @__PURE__ */ new Set([
 	"money",
 	"percent"
 ]);
-function localDay(ms) {
-	const at = new Date(ms);
-	const pad = (n) => String(n).padStart(2, "0");
-	return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
-}
 function openText(key, packed, aadText) {
 	if (!key || !packed) return null;
 	const split = splitPacked(packed);
@@ -7015,7 +7108,7 @@ function goalEachOf(period) {
 	return period === "week" || period === "month" ? period : null;
 }
 /** Every milestone's counts, by milestone id. */
-function readCounts(db, keys, milestones, now = Date.now()) {
+function readCounts(db, keys, milestones, now = Date.now(), dayOf = clockFor(null).day) {
 	const result = /* @__PURE__ */ new Map();
 	const entriesByMeasure = /* @__PURE__ */ new Map();
 	const keyOf = /* @__PURE__ */ new Map();
@@ -7059,8 +7152,9 @@ function readCounts(db, keys, milestones, now = Date.now()) {
 		const baselineBytes = asBytes(row.encrypted_baseline);
 		const baseline = baselineBytes ? openNumber(key, baselineBytes, aad.milestoneMeasureBaseline(id)) : null;
 		const baselineDay = baseline === null ? null : asString(row.baseline_day);
-		const from = baselineDay ?? localDay(milestone.createdAt);
-		const to = localDay(milestone.reachedAt ?? now);
+		const from = baselineDay ?? dayOf(milestone.createdAt);
+		const reached = dayOf(milestone.reachedAt ?? now);
+		const to = reached < from ? from : reached;
 		const inWindow = (entriesByMeasure.get(measureId) ?? []).filter((entry) => entry.day >= from && entry.day <= to);
 		const entries = inWindow.flatMap((entry) => entry.value === null ? [] : [{
 			day: entry.day,
@@ -7159,6 +7253,65 @@ function countLine(count) {
 	}
 	return parts.join(" · ");
 }
+// src/core/photos.ts
+var unit = (value) => value === null ? .5 : Math.min(1, Math.max(0, value));
+/** Each photo is one `YWG1` file under its own key (spec §8.3). */
+function readPhotos(db, keys, photoFiles) {
+	const photos = {
+		journeys: /* @__PURE__ */ new Map(),
+		milestones: /* @__PURE__ */ new Map()
+	};
+	for (const row of db.all(`SELECT id, created_at, journey_id, milestone_id, crypto_key_id, src, width, height,
+            focus_x, focus_y
+     FROM photos`)) {
+		const id = asString(row.id);
+		const keyId = asString(row.crypto_key_id);
+		const src = asString(row.src);
+		const journeyId = asString(row.journey_id);
+		const milestoneId = asString(row.milestone_id);
+		if (!id || !keyId || !src) continue;
+		const photo = {
+			id,
+			of: milestoneId ? "milestone" : "journey",
+			createdAt: asNumber(row.created_at) ?? 0,
+			width: asNumber(row.width),
+			height: asNumber(row.height),
+			focusX: unit(asNumber(row.focus_x)),
+			focusY: unit(asNumber(row.focus_y)),
+			jpeg: openPhoto(keys, photoFiles.get(`photos/${src.split("/").pop()}`), id, keyId)
+		};
+		if (milestoneId) photos.milestones.set(milestoneId, photo);
+		else if (journeyId) photos.journeys.set(journeyId, photo);
+	}
+	return photos;
+}
+function openPhoto(keys, sealed, photoId, cryptoKeyId) {
+	if (!sealed) return null;
+	const split = splitPacked(sealed);
+	const key = keys.dataKey(cryptoKeyId);
+	if (!split.ok || !key) return null;
+	return open(key, split.parts.nonce, split.parts.ciphertext, aad.photo(photoId, cryptoKeyId));
+}
+/** The CSS `object-position` that puts the focus point as near the cover's middle as the photo's
+*  edges allow, as the app does, for a photo filling a box of `boxAspect` (width / height). */
+function coverPhotoPosition(photo, boxAspect) {
+	const percent = (focus, overflow) => {
+		if (overflow <= 1) return 50;
+		return Math.round(Math.min(1, Math.max(0, (focus * overflow - .5) / (overflow - 1))) * 1e3) / 10;
+	};
+	if (!photo.width || !photo.height) return {
+		x: photo.focusX * 100,
+		y: photo.focusY * 100
+	};
+	const photoAspect = photo.width / photo.height;
+	return photoAspect > boxAspect ? {
+		x: percent(photo.focusX, photoAspect / boxAspect),
+		y: 50
+	} : {
+		x: 50,
+		y: percent(photo.focusY, boxAspect / photoAspect)
+	};
+}
 // src/core/prompts.ts
 var CHECK_IN_QUESTION = "Did you do it?";
 var QUESTION_BY_KEY = {
@@ -7176,7 +7329,15 @@ var QUESTION_BY_KEY = {
 	"week.stoodOut": "What stood out this week?",
 	"week.hardest": "What feels hardest to start?"
 };
+function weekKey(recordingType) {
+	if (recordingType === "reflection") return "week.stoodOut";
+	if (recordingType === "hardest_part") return "week.hardest";
+	return null;
+}
 function fallbackKey(flow, recordingType) {
+	if (recordingType === "why") return "journey.why";
+	if (recordingType === "set_aside") return "journey.setAside";
+	if (flow === "week") return weekKey(recordingType);
 	if (flow === "aim") return recordingType === "goal" ? "aim.want" : null;
 	if (flow !== "core") return null;
 	if (recordingType === "goal") return "core.setGoal";
@@ -7189,6 +7350,256 @@ function questionFor(promptKey, flow, recordingType) {
 	const key = fallbackKey(flow, recordingType);
 	return key ? QUESTION_BY_KEY[key] ?? null : null;
 }
+// src/core/logbook.ts
+/** Every entry, in the order the download names its files. */
+function everyEntry(book) {
+	const out = [];
+	const add = (entry, dayMs) => {
+		if (entry) out.push({
+			entry,
+			dayMs
+		});
+	};
+	for (const aim of [...book.aims].reverse()) add(aim.entry, aim.createdAt);
+	for (const day of [...book.days].reverse()) {
+		add(day.intention, day.createdAt);
+		add(day.answer, day.createdAt);
+	}
+	for (const journey of book.journeys) {
+		if (journey.why) add(journey.why, journey.why.createdAt);
+		if (journey.setAsideReason) add(journey.setAsideReason, journey.setAsideReason.createdAt);
+	}
+	for (const week of [...book.weeks].reverse()) {
+		add(week.stoodOut, week.createdAt);
+		add(week.hardest, week.createdAt);
+	}
+	for (const entry of [...book.extras].reverse()) add(entry, entry.createdAt);
+	return out;
+}
+/** The recording and its transcript, for the `sessions s`, `recordings r`, and `transcripts t` of a query. */
+var ENTRY_COLUMNS = `s.flow AS flow, r.id AS recording_id, r.recording_type_id AS recording_type,
+  r.created_at AS recording_created_at, r.src AS src, r.duration_ms AS duration_ms,
+  r.crypto_key_id AS crypto_key_id, r.prompt_key AS prompt_key,
+  t.id AS transcript_id, t.encrypted_text AS encrypted_text`;
+function recordingFileName(src) {
+	const last = (src.split("?")[0]?.split("#")[0] ?? src).split("/").pop();
+	if (!last) return null;
+	try {
+		return decodeURIComponent(last);
+	} catch {
+		return last;
+	}
+}
+var LogbookBuilder = class {
+	db;
+	keys;
+	entries;
+	dayOf;
+	photos;
+	constructor(db, keys, innerEntries, photoFiles, dayOf) {
+		this.db = db;
+		this.dayOf = dayOf;
+		this.keys = keys;
+		this.entries = innerEntries;
+		this.photos = readPhotos(db, keys, photoFiles);
+	}
+	entryFrom(row, kind) {
+		const recordingId = asString(row.recording_id) ?? "";
+		const cryptoKeyId = asString(row.crypto_key_id) ?? "";
+		const src = asString(row.src);
+		const fileName = src ? recordingFileName(src) : null;
+		const audioPath = fileName ? `recordings/${fileName}` : null;
+		const recordingType = asString(row.recording_type) ?? "";
+		const flow = asString(row.flow) ?? "core";
+		let text = null;
+		let textProblem = "not-transcribed";
+		const transcriptId = asString(row.transcript_id);
+		const encryptedText = asBytes(row.encrypted_text);
+		if (transcriptId && encryptedText) {
+			const split = splitPacked(encryptedText);
+			const key = this.keys.dataKey(cryptoKeyId);
+			const plaintext = key && split.ok ? open(key, split.parts.nonce, split.parts.ciphertext, aad.transcript(transcriptId)) : null;
+			if (plaintext) {
+				text = new TextDecoder().decode(plaintext);
+				textProblem = null;
+			} else textProblem = "unreadable";
+		}
+		return {
+			recordingId,
+			kind,
+			recordingType,
+			question: questionFor(asString(row.prompt_key), flow, recordingType),
+			createdAt: asNumber(row.recording_created_at) ?? 0,
+			typed: src === null,
+			text,
+			textProblem,
+			audioPath,
+			audioInBackup: audioPath !== null && this.entries.has(audioPath),
+			durationMs: asNumber(row.duration_ms),
+			cryptoKeyId
+		};
+	}
+	days() {
+		const rows = this.db.all(`SELECT s.id AS session_id, s.created_at AS session_created_at, s.status_id AS session_status,
+              s.check_at AS check_at, s.did_goal AS did_goal, ${ENTRY_COLUMNS}
+       FROM sessions s
+       JOIN recordings r ON r.session_id = s.id AND r.status_id = 'done'
+         AND r.recording_type_id IN ('goal', 'celebration', 'fail_reason')
+       LEFT JOIN transcripts t ON t.recording_id = r.id
+       WHERE s.flow = 'core' AND s.status_id != 'pending'
+       ORDER BY s.created_at DESC, s.id DESC, r.created_at DESC`);
+		const days = [];
+		let current = null;
+		for (const row of rows) {
+			const sessionId = asString(row.session_id) ?? "";
+			if (!current || current.sessionId !== sessionId) {
+				current = {
+					sessionId,
+					createdAt: asNumber(row.session_created_at) ?? 0,
+					checkAt: asNumber(row.check_at),
+					outcome: outcomeFor(asNumber(row.did_goal), asString(row.session_status)),
+					intention: null,
+					answer: null
+				};
+				days.push(current);
+			}
+			if (asString(row.recording_type) === "goal") current.intention ??= this.entryFrom(row, "intention");
+			else current.answer ??= this.entryFrom(row, "answer");
+		}
+		return days;
+	}
+	entryById(recordingId, kind) {
+		if (!recordingId) return null;
+		const [row] = this.db.all(`SELECT ${ENTRY_COLUMNS}
+       FROM recordings r
+       JOIN sessions s ON s.id = r.session_id
+       LEFT JOIN transcripts t ON t.recording_id = r.id
+       WHERE r.id = ? AND r.status_id = 'done'`, [recordingId]);
+		return row ? this.entryFrom(row, kind) : null;
+	}
+	/** As the app lists them: those not set aside by position, then those set aside, newest first. */
+	journeys() {
+		const listed = this.db.all(`SELECT j.id AS journey_id, j.created_at AS journey_created_at, j.crypto_key_id AS journey_key_id,
+              j.encrypted_name AS encrypted_journey_name, j.set_aside_at AS set_aside_at,
+              j.position AS position, j.why_recording_id AS why_recording_id,
+              j.set_aside_recording_id AS set_aside_recording_id
+       FROM journeys j`).map((row) => ({
+			position: asNumber(row.position),
+			journey: {
+				id: asString(row.journey_id) ?? "",
+				createdAt: asNumber(row.journey_created_at) ?? 0,
+				name: this.journeyNameFrom(row),
+				setAsideAt: asNumber(row.set_aside_at),
+				why: this.entryById(asString(row.why_recording_id), "why"),
+				setAsideReason: this.entryById(asString(row.set_aside_recording_id), "set-aside")
+			}
+		}));
+		listed.sort((a, b) => journeyOrder(a.journey, a.position, b.journey, b.position));
+		return listed.map(({ journey }) => journey);
+	}
+	/** Your week: what stood out, and what feels hardest to start; the newest take of each. */
+	weeks() {
+		const rows = this.db.all(`SELECT s.id AS session_id, s.created_at AS session_created_at, ${ENTRY_COLUMNS}
+       FROM sessions s
+       JOIN recordings r ON r.session_id = s.id AND r.status_id = 'done'
+         AND r.recording_type_id IN ('reflection', 'hardest_part')
+       LEFT JOIN transcripts t ON t.recording_id = r.id
+       WHERE s.flow = 'week' AND s.status_id != 'pending'
+       ORDER BY s.created_at DESC, s.id DESC, r.created_at DESC`);
+		const weeks = [];
+		let current = null;
+		for (const row of rows) {
+			const sessionId = asString(row.session_id) ?? "";
+			if (!current || current.sessionId !== sessionId) {
+				current = {
+					sessionId,
+					createdAt: asNumber(row.session_created_at) ?? 0,
+					stoodOut: null,
+					hardest: null
+				};
+				weeks.push(current);
+			}
+			if (asString(row.recording_type) === "reflection") current.stoodOut ??= this.entryFrom(row, "week");
+			else current.hardest ??= this.entryFrom(row, "week");
+		}
+		return weeks;
+	}
+	/** Every other finished recording with something to show, newest first. */
+	extras(listed) {
+		return this.db.all(`SELECT ${ENTRY_COLUMNS}
+       FROM recordings r
+       JOIN sessions s ON s.id = r.session_id
+       LEFT JOIN transcripts t ON t.recording_id = r.id
+       WHERE r.status_id = 'done'
+       ORDER BY r.created_at DESC, r.id DESC`).filter((row) => !listed.has(asString(row.recording_id) ?? "")).map((row) => this.entryFrom(row, "extra")).filter((entry) => entry.audioInBackup || entry.text !== null || entry.textProblem === "unreadable");
+	}
+	/** Text in the sealed column was never sealed and reads as it is (spec §8.2). Null when it won't open. */
+	journeyNameFrom(row) {
+		const value = row.encrypted_journey_name;
+		if (typeof value === "string") return value;
+		const blob = asBytes(value);
+		const journeyId = asString(row.journey_id);
+		const keyId = asString(row.journey_key_id);
+		if (!blob || !journeyId || !keyId) return null;
+		const split = splitPacked(blob);
+		const key = this.keys.dataKey(keyId);
+		if (!split.ok || !key) return null;
+		const padded = open(key, split.parts.nonce, split.parts.ciphertext, aad.journeyName(journeyId));
+		return padded ? unpadText(padded) : null;
+	}
+	aims() {
+		const rows = this.db.all(`SELECT m.id AS milestone_id, m.created_at AS milestone_created_at, m.reached_at AS reached_at,
+              m.closed_at AS closed_at, m.focused_at AS focused_at,
+              j.id AS journey_id, j.crypto_key_id AS journey_key_id,
+              j.encrypted_name AS encrypted_journey_name, j.set_aside_at AS set_aside_at,
+              ${ENTRY_COLUMNS}
+       FROM milestones m
+       JOIN recordings r ON r.id = m.recording_id
+       JOIN sessions s ON s.id = r.session_id
+       LEFT JOIN journey_milestones jm ON jm.milestone_id = m.id
+       LEFT JOIN journeys j ON j.id = jm.journey_id
+       LEFT JOIN transcripts t ON t.recording_id = r.id
+       ORDER BY m.created_at DESC, m.id DESC`);
+		const counts = readCounts(this.db, this.keys, rows.map((row) => ({
+			id: asString(row.milestone_id) ?? "",
+			createdAt: asNumber(row.milestone_created_at) ?? 0,
+			reachedAt: asNumber(row.reached_at)
+		})), Date.now(), this.dayOf);
+		const aims = rows.map((row) => ({
+			id: asString(row.milestone_id) ?? "",
+			createdAt: asNumber(row.milestone_created_at) ?? 0,
+			reachedAt: asNumber(row.reached_at),
+			closedAt: asNumber(row.closed_at),
+			journeyName: this.journeyNameFrom(row),
+			counts: counts.get(asString(row.milestone_id) ?? "") ?? [],
+			photo: this.photos.milestones.get(asString(row.milestone_id) ?? "") ?? this.photos.journeys.get(asString(row.journey_id) ?? "") ?? null,
+			focusedAt: asNumber(row.focused_at),
+			setAside: asNumber(row.set_aside_at) !== null,
+			entry: this.entryFrom(row, "aim")
+		}));
+		const current = [...aims.filter((aim) => aim.reachedAt === null && !aim.setAside)].sort((a, b) => (b.focusedAt ?? b.createdAt) - (a.focusedAt ?? a.createdAt))[0];
+		return (current ? [current, ...aims.filter((aim) => aim !== current)] : aims).map(({ focusedAt: _f, setAside: _s, ...aim }) => aim);
+	}
+};
+function journeyOrder(a, aPosition, b, bPosition) {
+	if (a.setAsideAt !== null || b.setAsideAt !== null) {
+		if (a.setAsideAt === null) return -1;
+		if (b.setAsideAt === null) return 1;
+		return b.setAsideAt - a.setAsideAt || a.id.localeCompare(b.id);
+	}
+	if (aPosition !== bPosition) {
+		if (aPosition === null) return 1;
+		if (bPosition === null) return -1;
+		return aPosition - bPosition;
+	}
+	return a.createdAt - b.createdAt || a.id.localeCompare(b.id);
+}
+function outcomeFor(didGoal, status) {
+	if (didGoal === 1) return "did-it";
+	if (didGoal === 0) return "didnt";
+	if (status === "active") return "waiting";
+	return "no-answer";
+}
 // src/core/export.ts
 var OUTCOME_WORDS = {
 	"did-it": "Did it",
@@ -7196,57 +7607,27 @@ var OUTCOME_WORDS = {
 	waiting: "Not answered yet",
 	"no-answer": "No answer"
 };
-var pad = (value) => String(value).padStart(2, "0");
-function localDate(ms) {
-	const date = new Date(ms);
-	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-function longDate(ms) {
-	return new Date(ms).toLocaleDateString("en-US", {
-		weekday: "long",
-		year: "numeric",
-		month: "long",
-		day: "numeric"
-	});
-}
-function timeOfDay(ms) {
-	return new Date(ms).toLocaleTimeString("en-US", {
-		hour: "numeric",
-		minute: "2-digit"
-	});
-}
 function outcomeWords(outcome) {
 	return OUTCOME_WORDS[outcome];
 }
 function slugFor(entry) {
 	if (entry.kind === "aim") return "headed";
 	if (entry.kind === "intention") return "intention";
+	if (entry.kind === "why") return "why";
+	if (entry.kind === "set-aside") return "set-aside";
+	if (entry.kind === "extra") return "extra";
+	if (entry.kind === "week") return entry.recordingType === "reflection" ? "stood-out" : "hardest-to-start";
 	if (entry.recordingType === "celebration") return "proud";
 	if (entry.recordingType === "fail_reason") return "in-the-way";
 	return "reflection";
 }
 /** `recordings/<yyyy-mm-dd>-<kind>.<ext>`, numbered when a date repeats. */
-function planFileNames(aims, days) {
+function planFileNames(source) {
 	const plan = /* @__PURE__ */ new Map();
 	const used = /* @__PURE__ */ new Set();
-	const ordered = [];
-	for (const aim of [...aims].reverse()) ordered.push({
-		entry: aim.entry,
-		dayMs: aim.createdAt
-	});
-	for (const day of [...days].reverse()) {
-		if (day.intention) ordered.push({
-			entry: day.intention,
-			dayMs: day.createdAt
-		});
-		if (day.answer) ordered.push({
-			entry: day.answer,
-			dayMs: day.createdAt
-		});
-	}
-	for (const { entry, dayMs } of ordered) {
-		if (!entry.audioPath) continue;
-		const base = `recordings/${localDate(dayMs)}-${slugFor(entry)}`;
+	for (const { entry, dayMs } of everyEntry(source)) {
+		if (!entry.audioPath || plan.has(entry.recordingId)) continue;
+		const base = `recordings/${source.clock.day(dayMs)}-${slugFor(entry)}`;
 		let name = base;
 		for (let count = 2; used.has(name); count += 1) name = `${base}-${count}`;
 		used.add(name);
@@ -7256,13 +7637,13 @@ function planFileNames(aims, days) {
 }
 /** `covers/<yyyy-mm-dd>-<journey|milestone>.jpg`, by the day the photo was chosen, numbered when
 *  one repeats. Each photo once, though a journey's shows on each of its milestones. */
-function planPhotos(aims) {
+function planPhotos(aims, clock) {
 	const plan = /* @__PURE__ */ new Map();
 	const used = /* @__PURE__ */ new Set();
 	const photos = aims.map((aim) => aim.photo).filter((photo) => !!photo?.jpeg).sort((a, b) => a.createdAt - b.createdAt);
 	for (const photo of photos) {
 		if (plan.has(photo.id)) continue;
-		const base = `covers/${localDate(photo.createdAt)}-${photo.of}`;
+		const base = `covers/${clock.day(photo.createdAt)}-${photo.of}`;
 		let name = base;
 		for (let count = 2; used.has(name); count += 1) name = `${base}-${count}`;
 		used.add(name);
@@ -7282,9 +7663,9 @@ function photoMarkdown(aim, written) {
 function quoteLines(text) {
 	return text.split(/\r?\n/).map((line) => `> ${line}`).join("\n");
 }
-function entryMarkdown(entry, recordingFile) {
+function entryMarkdown(entry, recordingFile, fallbackHeading = "Entry") {
 	const lines = [];
-	const heading = entry.question ?? "Entry";
+	const heading = entry.question ?? fallbackHeading;
 	lines.push(`**${heading}**${entry.typed ? " (typed)" : ""}`);
 	if (entry.text) lines.push("", quoteLines(entry.text));
 	else if (entry.textProblem === "unreadable") lines.push("", "_The words for this entry couldn’t be read._");
@@ -7295,20 +7676,19 @@ function entryMarkdown(entry, recordingFile) {
 }
 /** Recordings and photos go in first, one at a time, then the Markdown and JSON that name them. */
 async function buildExport(source) {
-	const plan = planFileNames(source.aims, source.days);
+	const plan = planFileNames(source);
 	const zip = new ZipBuilder();
 	const written = /* @__PURE__ */ new Map();
-	const allEntries = [...source.aims.map((aim) => aim.entry), ...source.days.flatMap((day) => [day.intention, day.answer].filter((entry) => !!entry))];
-	for (const entry of allEntries) {
+	for (const { entry } of everyEntry(source)) {
 		const base = plan.get(entry.recordingId);
-		if (!base) continue;
+		if (!base || written.has(entry.recordingId)) continue;
 		const audio = await source.decryptAudio(entry);
 		if (!audio || audio.bytes.length === 0) continue;
 		const path = `${base}.${audio.extension}`;
 		zip.add(path, audio.bytes, false);
 		written.set(entry.recordingId, path);
 	}
-	for (const [id, photo] of planPhotos(source.aims)) {
+	for (const [id, photo] of planPhotos(source.aims, source.clock)) {
 		zip.add(photo.path, photo.jpeg, false);
 		written.set(id, photo.path);
 	}
@@ -7326,14 +7706,15 @@ function buildMarkdown(source, written) {
 	const out = ["# Your YearWeGo Logbook", ""];
 	if (source.backupCreatedAt) {
 		const made = Date.parse(source.backupCreatedAt);
-		if (!Number.isNaN(made)) out.push(`From a backup made ${longDate(made)}.`, "");
+		if (!Number.isNaN(made)) out.push(`From a backup made ${source.clock.longDate(made)}.`, "");
 	}
+	out.push(zoneSentence(source.clock), "");
 	out.push("## Where you’re headed", "");
 	if (source.aims.length === 0) out.push("_Nothing saved here._", "");
 	source.aims.forEach((aim, index) => {
-		const status = [`Set ${longDate(aim.createdAt)}`];
-		if (aim.reachedAt) status.push(`you got there ${longDate(aim.reachedAt)}`);
-		if (aim.closedAt) status.push(`replaced ${longDate(aim.closedAt)}`);
+		const status = [`Set ${source.clock.longDate(aim.createdAt)}`];
+		if (aim.reachedAt) status.push(`you got there ${source.clock.longDate(aim.reachedAt)}`);
+		if (aim.closedAt) status.push(`replaced ${source.clock.longDate(aim.closedAt)}`);
 		const heading = [aimLabel(aim, index), aim.journeyName].filter(Boolean).join(" · ");
 		out.push(`### ${heading}`, "", `${status.join("; ")}.`, "");
 		const photoLine = photoMarkdown(aim, written);
@@ -7354,13 +7735,32 @@ function buildMarkdown(source, written) {
 			out.push("");
 		}
 	});
+	if (source.journeys.length > 0) {
+		out.push("## Journeys", "");
+		for (const journey of source.journeys) {
+			out.push(`### ${journey.name ?? "Journey"}`, "");
+			if (journey.setAsideAt !== null) out.push(`Set aside ${source.clock.longDate(journey.setAsideAt)}.`, "");
+			for (const entry of [journey.why, journey.setAsideReason]) if (entry) out.push(entryMarkdown(entry, written.get(entry.recordingId) ?? null), "");
+		}
+	}
 	out.push("## Days", "");
 	if (source.days.length === 0) out.push("_No days in this backup._", "");
 	for (const day of source.days) {
-		out.push(`### ${longDate(day.createdAt)}`, "");
+		out.push(`### ${source.clock.longDate(day.createdAt)}`, "");
 		if (day.intention) out.push(entryMarkdown(day.intention, written.get(day.intention.recordingId) ?? null), "");
 		out.push(`**${CHECK_IN_QUESTION}** ${outcomeWords(day.outcome)}`, "");
 		if (day.answer) out.push(entryMarkdown(day.answer, written.get(day.answer.recordingId) ?? null), "");
+	}
+	if (source.weeks.length > 0) {
+		out.push("## Your weeks", "");
+		for (const week of source.weeks) {
+			out.push(`### ${source.clock.longDate(week.createdAt)}`, "");
+			for (const entry of [week.stoodOut, week.hardest]) if (entry) out.push(entryMarkdown(entry, written.get(entry.recordingId) ?? null), "");
+		}
+	}
+	if (source.extras.length > 0) {
+		out.push("## Other recordings", "");
+		for (const entry of source.extras) out.push(`### ${source.clock.longDate(entry.createdAt)}`, "", entryMarkdown(entry, written.get(entry.recordingId) ?? null, "Extra take"), "");
 	}
 	if (source.problems.length > 0) {
 		out.push("## Problems found in the backup", "");
@@ -7388,7 +7788,8 @@ function buildJson(source, written) {
 		version: 1,
 		backup: {
 			createdAt: source.backupCreatedAt,
-			appVersion: source.appVersion
+			appVersion: source.appVersion,
+			timeZone: source.clock.zone
 		},
 		whereYoureHeaded: source.aims.map((aim, index) => ({
 			current: index === 0 && aim.closedAt === null,
@@ -7422,8 +7823,14 @@ function buildJson(source, written) {
 			replacedAt: iso(aim.closedAt),
 			entry: entryJson(aim.entry, written)
 		})),
+		journeys: source.journeys.map((journey) => ({
+			name: journey.name,
+			setAsideAt: iso(journey.setAsideAt),
+			why: entryJson(journey.why, written),
+			setAsideReason: entryJson(journey.setAsideReason, written)
+		})),
 		days: source.days.map((day) => ({
-			date: localDate(day.createdAt),
+			date: source.clock.day(day.createdAt),
 			startedAt: iso(day.createdAt),
 			checkInDueAt: iso(day.checkAt),
 			kind: "day",
@@ -7431,6 +7838,16 @@ function buildJson(source, written) {
 			outcome: day.outcome,
 			intention: entryJson(day.intention, written),
 			answer: entryJson(day.answer, written)
+		})),
+		weeks: source.weeks.map((week) => ({
+			date: source.clock.day(week.createdAt),
+			startedAt: iso(week.createdAt),
+			stoodOut: entryJson(week.stoodOut, written),
+			hardestToStart: entryJson(week.hardest, written)
+		})),
+		otherRecordings: source.extras.map((entry) => ({
+			...entryJson(entry, written),
+			recordingType: entry.recordingType
 		})),
 		problems: source.problems
 	}, null, 2)}\n`;
@@ -7529,210 +7946,6 @@ var KeyRing = class {
 		wipe(this.rootKey);
 	}
 };
-// src/core/photos.ts
-var unit = (value) => value === null ? .5 : Math.min(1, Math.max(0, value));
-/** Each photo is one `YWG1` file under its own key (spec §8.3). */
-function readPhotos(db, keys, photoFiles) {
-	const photos = {
-		journeys: /* @__PURE__ */ new Map(),
-		milestones: /* @__PURE__ */ new Map()
-	};
-	for (const row of db.all(`SELECT id, created_at, journey_id, milestone_id, crypto_key_id, src, width, height,
-            focus_x, focus_y
-     FROM photos`)) {
-		const id = asString(row.id);
-		const keyId = asString(row.crypto_key_id);
-		const src = asString(row.src);
-		const journeyId = asString(row.journey_id);
-		const milestoneId = asString(row.milestone_id);
-		if (!id || !keyId || !src) continue;
-		const photo = {
-			id,
-			of: milestoneId ? "milestone" : "journey",
-			createdAt: asNumber(row.created_at) ?? 0,
-			width: asNumber(row.width),
-			height: asNumber(row.height),
-			focusX: unit(asNumber(row.focus_x)),
-			focusY: unit(asNumber(row.focus_y)),
-			jpeg: openPhoto(keys, photoFiles.get(`photos/${src.split("/").pop()}`), id, keyId)
-		};
-		if (milestoneId) photos.milestones.set(milestoneId, photo);
-		else if (journeyId) photos.journeys.set(journeyId, photo);
-	}
-	return photos;
-}
-function openPhoto(keys, sealed, photoId, cryptoKeyId) {
-	if (!sealed) return null;
-	const split = splitPacked(sealed);
-	const key = keys.dataKey(cryptoKeyId);
-	if (!split.ok || !key) return null;
-	return open(key, split.parts.nonce, split.parts.ciphertext, aad.photo(photoId, cryptoKeyId));
-}
-/** The CSS `object-position` that puts the focus point as near the cover's middle as the photo's
-*  edges allow, as the app does, for a photo filling a box of `boxAspect` (width / height). */
-function coverPhotoPosition(photo, boxAspect) {
-	const percent = (focus, overflow) => {
-		if (overflow <= 1) return 50;
-		return Math.round(Math.min(1, Math.max(0, (focus * overflow - .5) / (overflow - 1))) * 1e3) / 10;
-	};
-	if (!photo.width || !photo.height) return {
-		x: photo.focusX * 100,
-		y: photo.focusY * 100
-	};
-	const photoAspect = photo.width / photo.height;
-	return photoAspect > boxAspect ? {
-		x: percent(photo.focusX, photoAspect / boxAspect),
-		y: 50
-	} : {
-		x: 50,
-		y: percent(photo.focusY, boxAspect / photoAspect)
-	};
-}
-// src/core/logbook.ts
-/** The recording and its transcript, for the `sessions s`, `recordings r`, and `transcripts t` of a query. */
-var ENTRY_COLUMNS = `s.flow AS flow, r.id AS recording_id, r.recording_type_id AS recording_type,
-  r.created_at AS recording_created_at, r.src AS src, r.duration_ms AS duration_ms,
-  r.crypto_key_id AS crypto_key_id, r.prompt_key AS prompt_key,
-  t.id AS transcript_id, t.encrypted_text AS encrypted_text`;
-function recordingFileName(src) {
-	const last = (src.split("?")[0]?.split("#")[0] ?? src).split("/").pop();
-	if (!last) return null;
-	try {
-		return decodeURIComponent(last);
-	} catch {
-		return last;
-	}
-}
-var LogbookBuilder = class {
-	db;
-	keys;
-	entries;
-	photos;
-	constructor(db, keys, innerEntries, photoFiles) {
-		this.db = db;
-		this.keys = keys;
-		this.entries = innerEntries;
-		this.photos = readPhotos(db, keys, photoFiles);
-	}
-	entryFrom(row, kind) {
-		const recordingId = asString(row.recording_id) ?? "";
-		const cryptoKeyId = asString(row.crypto_key_id) ?? "";
-		const src = asString(row.src);
-		const fileName = src ? recordingFileName(src) : null;
-		const audioPath = fileName ? `recordings/${fileName}` : null;
-		const recordingType = asString(row.recording_type) ?? "";
-		const flow = asString(row.flow) ?? "core";
-		let text = null;
-		let textProblem = "not-transcribed";
-		const transcriptId = asString(row.transcript_id);
-		const encryptedText = asBytes(row.encrypted_text);
-		if (transcriptId && encryptedText) {
-			const split = splitPacked(encryptedText);
-			const key = this.keys.dataKey(cryptoKeyId);
-			const plaintext = key && split.ok ? open(key, split.parts.nonce, split.parts.ciphertext, aad.transcript(transcriptId)) : null;
-			if (plaintext) {
-				text = new TextDecoder().decode(plaintext);
-				textProblem = null;
-			} else textProblem = "unreadable";
-		}
-		return {
-			recordingId,
-			kind,
-			recordingType,
-			question: questionFor(asString(row.prompt_key), flow, recordingType),
-			createdAt: asNumber(row.recording_created_at) ?? 0,
-			typed: src === null,
-			text,
-			textProblem,
-			audioPath,
-			audioInBackup: audioPath !== null && this.entries.has(audioPath),
-			durationMs: asNumber(row.duration_ms),
-			cryptoKeyId
-		};
-	}
-	days() {
-		const rows = this.db.all(`SELECT s.id AS session_id, s.created_at AS session_created_at, s.status_id AS session_status,
-              s.check_at AS check_at, s.did_goal AS did_goal, ${ENTRY_COLUMNS}
-       FROM sessions s
-       JOIN recordings r ON r.session_id = s.id AND r.status_id = 'done'
-         AND r.recording_type_id IN ('goal', 'celebration', 'fail_reason')
-       LEFT JOIN transcripts t ON t.recording_id = r.id
-       WHERE s.flow = 'core' AND s.status_id != 'pending'
-       ORDER BY s.created_at DESC, s.id DESC, r.created_at DESC`);
-		const days = [];
-		let current = null;
-		for (const row of rows) {
-			const sessionId = asString(row.session_id) ?? "";
-			if (!current || current.sessionId !== sessionId) {
-				current = {
-					sessionId,
-					createdAt: asNumber(row.session_created_at) ?? 0,
-					checkAt: asNumber(row.check_at),
-					outcome: outcomeFor(asNumber(row.did_goal), asString(row.session_status)),
-					intention: null,
-					answer: null
-				};
-				days.push(current);
-			}
-			if (asString(row.recording_type) === "goal") current.intention ??= this.entryFrom(row, "intention");
-			else current.answer ??= this.entryFrom(row, "answer");
-		}
-		return days;
-	}
-	/** Text in the sealed column was never sealed and reads as it is (spec §8.2). Null when it won't open. */
-	journeyNameFrom(row) {
-		const value = row.encrypted_journey_name;
-		if (typeof value === "string") return value;
-		const blob = asBytes(value);
-		const journeyId = asString(row.journey_id);
-		const keyId = asString(row.journey_key_id);
-		if (!blob || !journeyId || !keyId) return null;
-		const split = splitPacked(blob);
-		const key = this.keys.dataKey(keyId);
-		if (!split.ok || !key) return null;
-		const padded = open(key, split.parts.nonce, split.parts.ciphertext, aad.journeyName(journeyId));
-		return padded ? unpadText(padded) : null;
-	}
-	aims() {
-		const rows = this.db.all(`SELECT m.id AS milestone_id, m.created_at AS milestone_created_at, m.reached_at AS reached_at,
-              m.closed_at AS closed_at, m.focused_at AS focused_at,
-              j.id AS journey_id, j.crypto_key_id AS journey_key_id,
-              j.encrypted_name AS encrypted_journey_name, j.set_aside_at AS set_aside_at,
-              ${ENTRY_COLUMNS}
-       FROM milestones m
-       JOIN recordings r ON r.id = m.recording_id
-       JOIN sessions s ON s.id = r.session_id
-       LEFT JOIN journey_milestones jm ON jm.milestone_id = m.id
-       LEFT JOIN journeys j ON j.id = jm.journey_id
-       LEFT JOIN transcripts t ON t.recording_id = r.id
-       ORDER BY m.created_at DESC, m.id DESC`);
-		const counts = readCounts(this.db, this.keys, rows.map((row) => ({
-			id: asString(row.milestone_id) ?? "",
-			createdAt: asNumber(row.milestone_created_at) ?? 0,
-			reachedAt: asNumber(row.reached_at)
-		})));
-		const aims = rows.map((row) => ({
-			id: asString(row.milestone_id) ?? "",
-			createdAt: asNumber(row.milestone_created_at) ?? 0,
-			reachedAt: asNumber(row.reached_at),
-			closedAt: asNumber(row.closed_at),
-			journeyName: this.journeyNameFrom(row),
-			counts: counts.get(asString(row.milestone_id) ?? "") ?? [],
-			photo: this.photos.milestones.get(asString(row.milestone_id) ?? "") ?? this.photos.journeys.get(asString(row.journey_id) ?? "") ?? null,
-			focusedAt: asNumber(row.focused_at),
-			setAside: asNumber(row.set_aside_at) !== null,
-			entry: this.entryFrom(row, "aim")
-		}));
-		const current = [...aims.filter((aim) => aim.reachedAt === null && !aim.setAside)].sort((a, b) => (b.focusedAt ?? b.createdAt) - (a.focusedAt ?? a.createdAt))[0];
-		return (current ? [current, ...aims.filter((aim) => aim !== current)] : aims).map(({ focusedAt: _f, setAside: _s, ...aim }) => aim);
-	}
-};
-function outcomeFor(didGoal, status) {
-	if (didGoal === 1) return "did-it";
-	if (didGoal === 0) return "didnt";
-	if (status === "active") return "waiting";
-	return "no-answer";
-}
 // src/core/index.ts
 /** Photos are few and small, and the Logbook shows them all, so they're read up front. */
 async function readPhotoFiles(entries) {
@@ -7763,9 +7976,20 @@ async function unlockBackup(archive, { loadSql, onProgress = () => {} }) {
 	}
 	await onProgress("reading-words");
 	const keys = new KeyRing(db, rootKey);
-	const builder = new LogbookBuilder(db, keys, archive.entries, await readPhotoFiles(archive.entries));
+	const clock = clockFor(archive.manifest?.created_at ?? null);
+	const builder = new LogbookBuilder(db, keys, archive.entries, await readPhotoFiles(archive.entries), clock.day);
 	const aims = builder.aims();
 	const days = builder.days();
+	const journeys = builder.journeys();
+	const weeks = builder.weeks();
+	const listed = new Set(everyEntry({
+		aims,
+		days,
+		journeys,
+		weeks,
+		extras: []
+	}).map(({ entry }) => entry.recordingId));
+	const extras = builder.extras(listed);
 	const decryptAudio = async (entry) => {
 		if (!entry.audioPath) return {
 			ok: false,
@@ -7794,14 +8018,22 @@ async function unlockBackup(archive, { loadSql, onProgress = () => {} }) {
 	return {
 		info,
 		integrity: archive.integrity,
+		clock,
 		aims,
 		days,
+		journeys,
+		weeks,
+		extras,
 		decryptAudio,
 		exportAll: () => buildExport({
 			backupCreatedAt: info.createdAt,
 			appVersion: info.appVersion,
+			clock,
 			aims,
 			days,
+			journeys,
+			weeks,
+			extras,
 			problems: archive.integrity.problems,
 			decryptAudio: async (entry) => {
 				const result = await decryptAudio(entry);
@@ -10452,11 +10684,13 @@ var PROBLEM_TEXT = {
 	"entry-checksum": "A file doesn’t match its check:",
 	"entry-unlisted": "A file isn’t on the list:"
 };
+var FOLDER_MESSAGE = "That’s a folder. Open it and choose the two files inside, both at once.";
 var top = document.getElementById("top");
 var app = document.getElementById("app");
 var footer = document.getElementById("footer");
 var blobUrls = [];
 var opened = null;
+var visit = 0;
 var stopPlayback = null;
 function isProbablyPhone() {
 	const userAgent = navigator.userAgent;
@@ -10478,15 +10712,6 @@ function readFiles(list) {
 		name: file.name,
 		blob: file
 	}));
-}
-function shortDate(ms) {
-	const date = new Date(ms);
-	const options = {
-		month: "short",
-		day: "numeric"
-	};
-	if (date.getFullYear() !== (/* @__PURE__ */ new Date()).getFullYear()) options.year = "numeric";
-	return date.toLocaleDateString("en-US", options);
 }
 function clock(seconds) {
 	const whole = Math.max(0, Math.floor(seconds));
@@ -10606,6 +10831,7 @@ function passphraseField(id, labelText, hintText) {
 	};
 }
 function renderStart() {
+	visit += 1;
 	clearBlobUrls();
 	opened?.close();
 	opened = null;
@@ -10627,7 +10853,7 @@ function renderStart() {
 	}, "Choose file"), h("span", {
 		class: "hint",
 		id: "backup-file-hint"
-	}, "It ends in ", h("span", { class: "mono" }, ".yearwego.backup.zip"), "."));
+	}, "It ends in ", h("span", { class: "mono" }, ".yearwego.backup.zip"), ".", " If it was unzipped into two files, choose both."));
 	const fileName = h("span", { class: "file-name" });
 	const fileRow = h("div", {
 		class: "file-row",
@@ -10664,6 +10890,10 @@ function renderStart() {
 			event.preventDefault();
 			dropzone.classList.remove("dragging");
 			if (!event.dataTransfer || event.dataTransfer.files.length === 0 || openButton.disabled) return;
+			if (Array.from(event.dataTransfer.items).some((item) => item.webkitGetAsEntry?.()?.isDirectory)) {
+				setError(error, FOLDER_MESSAGE);
+				return;
+			}
 			fileInput.files = event.dataTransfer.files;
 			showFiles();
 			passphrase.input.focus();
@@ -10708,13 +10938,22 @@ function renderStart() {
 		form.hidden = true;
 		panel.append(progress.view);
 		showOpening();
+		const mine = visit;
 		try {
-			opened = await unlockBackup(await unsealArchive(readFiles(fileInput.files), passphrase.input.value, progress.onProgress), {
+			const archive = await unsealArchive(readFiles(fileInput.files), passphrase.input.value, progress.onProgress);
+			if (mine !== visit) return;
+			const backup = await unlockBackup(archive, {
 				loadSql: loadSqlInBrowser,
 				onProgress: progress.onProgress
 			});
-			renderLogbook(opened);
+			if (mine !== visit) {
+				backup.close();
+				return;
+			}
+			opened = backup;
+			renderLogbook(backup);
 		} catch (caught) {
+			if (mine !== visit) return;
 			progress.view.remove();
 			form.hidden = false;
 			showForm();
@@ -10920,10 +11159,10 @@ function currentAimCard(backup, aim) {
 	return h("article", {
 		class: "aim-card",
 		"aria-labelledby": "aim-label"
-	}, label, coverPhotoFor(aim), aim.journeyName ? h("p", { class: "caption" }, aim.journeyName) : null, wordsFor(aim.entry), playerFor(backup, aim.entry, `where you’re headed, set ${longDate(aim.createdAt)}`), countsFor(aim));
+	}, label, coverPhotoFor(aim), aim.journeyName ? h("p", { class: "caption" }, aim.journeyName) : null, wordsFor(aim.entry), playerFor(backup, aim.entry, `where you’re headed, set ${backup.clock.longDate(aim.createdAt)}`), countsFor(aim));
 }
 function earlierAimCard(backup, aim) {
-	return h("article", { class: "entry-card" }, coverPhotoFor(aim), h("p", { class: "caption" }, aim.journeyName ? `${aim.journeyName} · ${shortDate(aim.createdAt)}` : `Where you were headed · ${shortDate(aim.createdAt)}`), wordsFor(aim.entry), playerFor(backup, aim.entry, `where you were headed, set ${longDate(aim.createdAt)}`), countsFor(aim), aim.reachedAt ? h("p", { class: "reached" }, `Reached ${shortDate(aim.reachedAt)}`) : null);
+	return h("article", { class: "entry-card" }, coverPhotoFor(aim), h("p", { class: "caption" }, aim.journeyName ? `${aim.journeyName} · ${backup.clock.shortDate(aim.createdAt)}` : `Where you were headed · ${backup.clock.shortDate(aim.createdAt)}`), wordsFor(aim.entry), playerFor(backup, aim.entry, `where you were headed, set ${backup.clock.longDate(aim.createdAt)}`), countsFor(aim), aim.reachedAt ? h("p", { class: "reached" }, `Reached ${backup.clock.shortDate(aim.reachedAt)}`) : null);
 }
 function followUpCaption(entry) {
 	if (entry.recordingType === "celebration") return "What you’re proud of";
@@ -10942,19 +11181,19 @@ function railRow(node, card, links) {
 	return row;
 }
 function dayCard(backup, day) {
-	const date = longDate(day.createdAt);
+	const date = backup.clock.longDate(day.createdAt);
 	const answered = day.outcome === "did-it" || day.outcome === "didnt";
 	const rows = [];
 	if (day.intention) {
 		const openLine = answered ? null : h("p", { class: "open-line" }, outcomeWords(day.outcome));
-		rows.push(railRow(h("span", { class: "node-ring" }), h("div", { class: "entry-card" }, h("p", { class: "caption" }, `Intention · ${timeOfDay(day.intention.createdAt)}`), wordsFor(day.intention), playerFor(backup, day.intention, `intention, ${date}`), openLine), {
+		rows.push(railRow(h("span", { class: "node-ring" }), h("div", { class: "entry-card" }, h("p", { class: "caption" }, `Intention · ${backup.clock.timeOfDay(day.intention.createdAt)}`), wordsFor(day.intention), playerFor(backup, day.intention, `intention, ${date}`), openLine), {
 			prev: false,
 			next: answered
 		}));
 	}
 	if (answered) {
 		const outcome = h("span", { class: "visually-hidden" }, `${CHECK_IN_QUESTION} ${outcomeWords(day.outcome)}. `);
-		const caption = day.answer ? h("p", { class: "caption" }, outcome, `${followUpCaption(day.answer)} · ${timeOfDay(day.answer.createdAt)}`) : h("p", { class: "caption" }, outcome, outcomeWords(day.outcome));
+		const caption = day.answer ? h("p", { class: "caption" }, outcome, `${followUpCaption(day.answer)} · ${backup.clock.timeOfDay(day.answer.createdAt)}`) : h("p", { class: "caption" }, outcome, outcomeWords(day.outcome));
 		rows.push(railRow(h("span", { class: "node-glyph" }, icon(day.outcome === "did-it" ? "check" : "sprout")), h("div", { class: "entry-card" }, caption, day.answer ? wordsFor(day.answer) : null, day.answer ? playerFor(backup, day.answer, `answer, ${date}`) : null), {
 			prev: day.intention !== null,
 			next: false
@@ -10964,6 +11203,29 @@ function dayCard(backup, day) {
 		class: "day",
 		"aria-label": date
 	}, h("h3", { class: "day-label" }, date), h("div", {}, ...rows));
+}
+/** A take's caption, words, and player. The spoken label names the kind and the date, never the person's words. */
+function takeRows(backup, entry, label) {
+	if (!entry) return [];
+	const spoken = `${label.charAt(0).toLowerCase()}${label.slice(1)}, ${backup.clock.longDate(entry.createdAt)}`;
+	return [
+		h("p", { class: "caption" }, `${label} · ${backup.clock.shortDate(entry.createdAt)}`),
+		wordsFor(entry),
+		playerFor(backup, entry, spoken)
+	];
+}
+function journeyCard(backup, journey) {
+	return h("article", { class: "entry-card" }, h("p", { class: "caption" }, journey.name ?? "Journey"), journey.setAsideAt === null ? null : h("p", { class: "meta" }, `Set aside ${backup.clock.shortDate(journey.setAsideAt)}`), ...takeRows(backup, journey.why, "Why it matters"), ...takeRows(backup, journey.setAsideReason, "Why you set it aside"));
+}
+function weekCard(backup, week) {
+	const date = backup.clock.longDate(week.createdAt);
+	return h("article", {
+		class: "day week",
+		"aria-label": date
+	}, h("h3", { class: "day-label" }, date), h("div", { class: "entry-card" }, ...takeRows(backup, week.stoodOut, "What stood out this week"), ...takeRows(backup, week.hardest, "What feels hardest to start")));
+}
+function extraCard(backup, entry) {
+	return h("article", { class: "entry-card extra" }, ...takeRows(backup, entry, (entry.question ?? "Extra take").replace(/\?$/, "")));
 }
 function problemsNotice(backup) {
 	if (backup.integrity.ok) return null;
@@ -10980,6 +11242,7 @@ function renderLogbook(backup) {
 		role: "status",
 		"aria-live": "polite"
 	});
+	const made = backup.info.createdAt ? Date.parse(backup.info.createdAt) : NaN;
 	const downloadButton = h("button", {
 		type: "button",
 		class: "button compact"
@@ -10989,8 +11252,10 @@ function renderLogbook(backup) {
 		status.textContent = "Putting your recordings and words into one file…";
 		await nextPaint();
 		try {
-			const url = URL.createObjectURL(await backup.exportAll());
-			const stamp = backup.info.createdAt ? localDate(Date.parse(backup.info.createdAt)) : localDate(Date.now());
+			const file = await backup.exportAll();
+			if (opened !== backup) return;
+			const url = URL.createObjectURL(file);
+			const stamp = backup.clock.day(Number.isNaN(made) ? Date.now() : made);
 			const link = h("a", {
 				href: url,
 				download: `yearwego-logbook-${stamp}.zip`
@@ -11000,8 +11265,8 @@ function renderLogbook(backup) {
 			link.remove();
 			setTimeout(() => URL.revokeObjectURL(url), 6e4);
 			status.textContent = `Saved yearwego-logbook-${stamp}.zip to your downloads.`;
-		} catch {
-			status.textContent = "That file couldn’t be made. Close other tabs and try again.";
+		} catch (caught) {
+			status.textContent = caught instanceof ReaderError ? caught.message : "That file couldn’t be made. Close other tabs and try again.";
 		} finally {
 			downloadButton.disabled = false;
 		}
@@ -11012,23 +11277,26 @@ function renderLogbook(backup) {
 	}, "Open another backup");
 	anotherButton.addEventListener("click", renderStart);
 	renderTop(h("div", { class: "topbar-actions" }, anotherButton, downloadButton));
-	const made = backup.info.createdAt ? Date.parse(backup.info.createdAt) : NaN;
 	const [current, ...earlier] = backup.aims;
 	const heading = h("h1", {
 		class: "display",
 		tabindex: "-1"
 	}, "Your Logbook");
-	const head = h("section", { class: "logbook-head" }, Number.isNaN(made) ? null : h("p", { class: "eyebrow" }, `Backup made ${longDate(made)}`), heading, h("p", { class: "lede" }, backup.aims.some((aim) => aim.photo?.jpeg) ? "Download everything saves one zip file with every recording as an .aac audio file, each cover photo as a .jpg image, every day in words (logbook.md), and the same in JSON (logbook.json)." : "Download everything saves one zip file with every recording as an .aac audio file, every day in words (logbook.md), and the same in JSON (logbook.json)."), status, problemsNotice(backup));
-	const aims = h("aside", { class: "aims" }, currentAimCard(backup, current), earlier.length > 0 ? h("h2", { class: "earlier-label" }, "Earlier") : null, ...earlier.map((aim) => earlierAimCard(backup, aim)));
+	const head = h("section", { class: "logbook-head" }, Number.isNaN(made) ? null : h("p", { class: "eyebrow" }, `Backup made ${backup.clock.longDate(made)}`), heading, h("p", { class: "lede" }, backup.aims.some((aim) => aim.photo?.jpeg) ? "Download everything saves one zip file with every recording as an .aac audio file, each cover photo as a .jpg image, every day in words (logbook.md), and the same in JSON (logbook.json)." : "Download everything saves one zip file with every recording as an .aac audio file, every day in words (logbook.md), and the same in JSON (logbook.json)."), h("p", { class: "meta" }, zoneSentence(backup.clock)), status, problemsNotice(backup));
+	const aims = h("aside", { class: "aims" }, currentAimCard(backup, current), earlier.length > 0 ? h("h2", { class: "earlier-label" }, "Earlier") : null, ...earlier.map((aim) => earlierAimCard(backup, aim)), backup.journeys.length > 0 ? h("h2", { class: "earlier-label" }, "Journeys") : null, ...backup.journeys.map((journey) => journeyCard(backup, journey)));
 	const days = h("section", { "aria-labelledby": "days-title" }, h("h2", {
 		class: "section-title",
 		id: "days-title"
-	}, "Days"), backup.days.length === 0 ? h("p", { class: "meta" }, "No days in this backup.") : null, ...backup.days.map((day) => dayCard(backup, day)));
+	}, "Days"), backup.days.length === 0 ? h("p", { class: "meta" }, "No days in this backup.") : null, ...backup.days.map((day) => dayCard(backup, day)), backup.weeks.length > 0 ? h("h2", { class: "section-title" }, "Your weeks") : null, ...backup.weeks.map((week) => weekCard(backup, week)), backup.extras.length > 0 ? h("h2", { class: "section-title" }, "Other recordings") : null, ...backup.extras.map((entry) => extraCard(backup, entry)));
 	app.replaceChildren(head, h("div", { class: "columns" }, aims, days));
 	heading.focus();
 }
 renderFooter();
-renderStart();</script>
+renderStart();
+window.addEventListener("pagehide", renderStart);
+window.addEventListener("pageshow", (event) => {
+	if (event.persisted) renderStart();
+});</script>
     <style rel="stylesheet" crossorigin>/* The latin subsets of the fonts yearwego.com uses, embedded in the page (font-src data:). */
 @font-face {
   font-family: 'Newsreader';
@@ -11845,6 +12113,10 @@ button:disabled {
   color: var(--dim);
 }
 
+.week .day-label {
+  padding-left: 0;
+}
+
 .rail-row {
   display: grid;
   grid-template-columns: 20px minmax(0, 1fr);
@@ -11918,6 +12190,14 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.extra {
+  margin-bottom: 12px;
+}
+
+.entry-card > .caption:not(:first-child) {
+  margin-top: 8px;
 }
 
 .caption {
