@@ -50,6 +50,7 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 - An answer after “I did it” is captioned by the question it answered, such as What you learned, as in the app.
 - A count with numbers that couldn’t be read says so, and no longer shows a total of 0 when none could.
 - Download everything saves every journey’s cover photo, including one no milestone shows.
+- In the download, a recording that was cut short says so, and a file that didn’t pass its check is named by the file you got.
 
 ## 2026-11-12
 

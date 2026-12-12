@@ -1,3 +1,4 @@
+import { unzipSync } from "fflate";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   openBackup,
@@ -7,6 +8,7 @@ import {
 } from "../src/core";
 import { ready } from "../src/core/crypto";
 import {
+  buildExport,
   buildJson,
   buildMarkdown,
   type ExportSource,
@@ -237,6 +239,61 @@ describe("a journey’s sealed name", () => {
     );
     const opened = await openBackup([file], PASSPHRASE, { loadSql });
     expect(opened.aims[0]!.journeyName).toBe("Running, not yet sealed");
+    opened.close();
+  });
+});
+
+describe("a recording that was cut short", () => {
+  it("is marked in the download, and a problem names the file it was saved as", async () => {
+    await ready();
+    const opened = await openBackup([fixture(GOLDEN)], PASSPHRASE, { loadSql });
+    const short = opened.aims[0]!.entry;
+    expect(short.audioPath).not.toBeNull();
+    const source: ExportSource = {
+      backupCreatedAt: null,
+      appVersion: null,
+      clock: opened.clock,
+      aims: opened.aims,
+      days: opened.days,
+      journeys: opened.journeys,
+      weeks: opened.weeks,
+      extras: opened.extras,
+      problems: [{ kind: "entry-checksum", path: short.audioPath }],
+      decryptAudio: async (entry) => ({
+        bytes: new Uint8Array([1, 2, 3]),
+        mimeType: "audio/aac",
+        extension: "aac",
+        complete: entry.recordingId !== short.recordingId,
+        durationMs: null,
+      }),
+    };
+    const files = unzipSync(
+      new Uint8Array(await (await buildExport(source)).arrayBuffer()),
+    );
+    const markdown = new TextDecoder().decode(files["logbook.md"]);
+    const marks = markdown.match(/This recording was cut short\./g) ?? [];
+    expect(marks).toHaveLength(1);
+    const json = JSON.parse(new TextDecoder().decode(files["logbook.json"]));
+    const shortJson = json.whereYoureHeaded[0].entry;
+    expect(shortJson.cutShort).toBe(true);
+    expect(
+      json.whereYoureHeaded.slice(1).every(
+        (aim: { entry: { cutShort: boolean } }) => !aim.entry.cutShort,
+      ),
+    ).toBe(true);
+    expect(markdown).toContain(
+      `Recording: [${shortJson.recording}](${shortJson.recording})\n\n_This recording was cut short. Here’s everything that was saved._`,
+    );
+    expect(markdown).toContain(
+      `- entry-checksum: ${short.audioPath}, saved as ${shortJson.recording}`,
+    );
+    expect(json.problems).toEqual([
+      {
+        kind: "entry-checksum",
+        path: short.audioPath,
+        savedAs: shortJson.recording,
+      },
+    ]);
     opened.close();
   });
 });

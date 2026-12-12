@@ -113,6 +113,7 @@ function quoteLines(text: string): string {
 function entryMarkdown(
   entry: Entry,
   recordingFile: string | null,
+  cutShort: boolean,
   fallbackHeading = "Entry",
 ): string {
   const lines: string[] = [];
@@ -129,6 +130,11 @@ function entryMarkdown(
   }
   if (recordingFile) {
     lines.push("", `Recording: [${recordingFile}](${recordingFile})`);
+    if (cutShort)
+      lines.push(
+        "",
+        "_This recording was cut short. Here’s everything that was saved._",
+      );
   } else if (!entry.typed) {
     lines.push("", "_The recording couldn’t be opened._");
   }
@@ -140,6 +146,7 @@ export async function buildExport(source: ExportSource): Promise<Blob> {
   const plan = planFileNames(source);
   const zip = new ZipBuilder();
   const written = new Map<string, string>();
+  const cutShort = new Set<string>();
 
   for (const { entry } of everyEntry(source)) {
     const base = plan.get(entry.recordingId);
@@ -149,6 +156,7 @@ export async function buildExport(source: ExportSource): Promise<Blob> {
     const path = `${base}.${audio.extension}`;
     zip.add(path, audio.bytes, false);
     written.set(entry.recordingId, path);
+    if (!audio.complete) cutShort.add(entry.recordingId);
   }
 
   for (const [id, photo] of planPhotos(source.aims, source.journeys, source.clock)) {
@@ -157,9 +165,30 @@ export async function buildExport(source: ExportSource): Promise<Blob> {
   }
 
   const encoder = new TextEncoder();
-  zip.add("logbook.md", encoder.encode(buildMarkdown(source, written)), true);
-  zip.add("logbook.json", encoder.encode(buildJson(source, written)), true);
+  zip.add(
+    "logbook.md",
+    encoder.encode(buildMarkdown(source, written, cutShort)),
+    true,
+  );
+  zip.add(
+    "logbook.json",
+    encoder.encode(buildJson(source, written, cutShort)),
+    true,
+  );
   return zip.finish();
+}
+
+/** The downloaded file each problem's recording was saved as, by its path in the backup. */
+function savedAsByPath(
+  source: ExportSource,
+  written: Map<string, string>,
+): Map<string, string> {
+  const saved = new Map<string, string>();
+  for (const { entry } of everyEntry(source)) {
+    const file = written.get(entry.recordingId);
+    if (entry.audioPath && file) saved.set(entry.audioPath, file);
+  }
+  return saved;
 }
 
 function aimLabel(aim: Aim): string {
@@ -172,7 +201,15 @@ function aimLabel(aim: Aim): string {
 export function buildMarkdown(
   source: ExportSource,
   written: Map<string, string>,
+  cutShort: ReadonlySet<string> = new Set(),
 ): string {
+  const block = (entry: Entry, fallbackHeading?: string) =>
+    entryMarkdown(
+      entry,
+      written.get(entry.recordingId) ?? null,
+      cutShort.has(entry.recordingId),
+      fallbackHeading,
+    );
   const out: string[] = ["# Your YearWeGo Logbook", ""];
   if (source.backupCreatedAt) {
     const made = Date.parse(source.backupCreatedAt);
@@ -195,10 +232,7 @@ export function buildMarkdown(
     out.push(`### ${heading}`, "", `${status.join("; ")}.`, "");
     const photoLine = photoMarkdown(aim.photo, written);
     if (photoLine) out.push(photoLine, "");
-    out.push(
-      entryMarkdown(aim.entry, written.get(aim.entry.recordingId) ?? null),
-      "",
-    );
+    out.push(block(aim.entry), "");
     if (aim.counts.length > 0) {
       out.push("Counts:", "");
       for (const count of aim.counts) {
@@ -224,11 +258,7 @@ export function buildMarkdown(
       const photoLine = photoMarkdown(journey.photo, written);
       if (photoLine) out.push(photoLine, "");
       for (const entry of [journey.why, journey.setAsideReason]) {
-        if (entry)
-          out.push(
-            entryMarkdown(entry, written.get(entry.recordingId) ?? null),
-            "",
-          );
+        if (entry) out.push(block(entry), "");
       }
     }
   }
@@ -238,20 +268,10 @@ export function buildMarkdown(
   for (const day of source.days) {
     out.push(`### ${source.clock.longDate(day.createdAt)}`, "");
     if (day.intention) {
-      out.push(
-        entryMarkdown(
-          day.intention,
-          written.get(day.intention.recordingId) ?? null,
-        ),
-        "",
-      );
+      out.push(block(day.intention), "");
     }
     out.push(`**${CHECK_IN_QUESTION}** ${outcomeWords(day.outcome)}`, "");
-    if (day.answer)
-      out.push(
-        entryMarkdown(day.answer, written.get(day.answer.recordingId) ?? null),
-        "",
-      );
+    if (day.answer) out.push(block(day.answer), "");
   }
 
   if (source.weeks.length > 0) {
@@ -259,11 +279,7 @@ export function buildMarkdown(
     for (const week of source.weeks) {
       out.push(`### ${source.clock.longDate(week.createdAt)}`, "");
       for (const entry of [week.stoodOut, week.hardest]) {
-        if (entry)
-          out.push(
-            entryMarkdown(entry, written.get(entry.recordingId) ?? null),
-            "",
-          );
+        if (entry) out.push(block(entry), "");
       }
     }
   }
@@ -274,11 +290,7 @@ export function buildMarkdown(
       out.push(
         `### ${source.clock.longDate(entry.createdAt)}`,
         "",
-        entryMarkdown(
-          entry,
-          written.get(entry.recordingId) ?? null,
-          "Extra take",
-        ),
+        block(entry, "Extra take"),
         "",
       );
     }
@@ -286,14 +298,22 @@ export function buildMarkdown(
 
   if (source.problems.length > 0) {
     out.push("## Problems found in the backup", "");
-    for (const problem of source.problems)
-      out.push(`- ${problem.kind}: ${problem.path ?? ""}`);
+    const savedAs = savedAsByPath(source, written);
+    for (const problem of source.problems) {
+      const file = problem.path ? savedAs.get(problem.path) : undefined;
+      const saved = file ? `, saved as ${file}` : "";
+      out.push(`- ${problem.kind}: ${problem.path ?? ""}${saved}`);
+    }
     out.push("");
   }
   return `${out.join("\n").trimEnd()}\n`;
 }
 
-function entryJson(entry: Entry | null, written: Map<string, string>) {
+function entryJson(
+  entry: Entry | null,
+  written: Map<string, string>,
+  cutShort: ReadonlySet<string>,
+) {
   if (!entry) return null;
   return {
     question: entry.question,
@@ -302,6 +322,7 @@ function entryJson(entry: Entry | null, written: Map<string, string>) {
     recordedAt: new Date(entry.createdAt).toISOString(),
     recording: written.get(entry.recordingId) ?? null,
     durationMs: entry.durationMs,
+    cutShort: cutShort.has(entry.recordingId),
     textProblem: entry.textProblem,
   };
 }
@@ -309,7 +330,10 @@ function entryJson(entry: Entry | null, written: Map<string, string>) {
 export function buildJson(
   source: ExportSource,
   written: Map<string, string>,
+  cutShort: ReadonlySet<string> = new Set(),
 ): string {
+  const entryOf = (one: Entry | null) => entryJson(one, written, cutShort);
+  const savedAs = savedAsByPath(source, written);
   const iso = (ms: number | null) =>
     ms === null ? null : new Date(ms).toISOString();
   return `${JSON.stringify(
@@ -353,7 +377,7 @@ export function buildJson(
         reachedAt: iso(aim.reachedAt),
         closedAt: iso(aim.closedAt),
         replacedAt: aim.reachedAt === null ? iso(aim.closedAt) : null,
-        entry: entryJson(aim.entry, written),
+        entry: entryOf(aim.entry),
       })),
       journeys: source.journeys.map((journey) => ({
         name: journey.name,
@@ -361,8 +385,8 @@ export function buildJson(
         photo: journey.photo
           ? { file: written.get(journey.photo.id) ?? null }
           : null,
-        why: entryJson(journey.why, written),
-        setAsideReason: entryJson(journey.setAsideReason, written),
+        why: entryOf(journey.why),
+        setAsideReason: entryOf(journey.setAsideReason),
       })),
       days: source.days.map((day) => ({
         date: source.clock.day(day.createdAt),
@@ -371,20 +395,23 @@ export function buildJson(
         kind: "day",
         checkInQuestion: CHECK_IN_QUESTION,
         outcome: day.outcome,
-        intention: entryJson(day.intention, written),
-        answer: entryJson(day.answer, written),
+        intention: entryOf(day.intention),
+        answer: entryOf(day.answer),
       })),
       weeks: source.weeks.map((week) => ({
         date: source.clock.day(week.createdAt),
         startedAt: iso(week.createdAt),
-        stoodOut: entryJson(week.stoodOut, written),
-        hardestToStart: entryJson(week.hardest, written),
+        stoodOut: entryOf(week.stoodOut),
+        hardestToStart: entryOf(week.hardest),
       })),
-      otherRecordings: source.extras.map((entry) => ({
-        ...entryJson(entry, written),
-        recordingType: entry.recordingType,
+      otherRecordings: source.extras.map((extra) => ({
+        ...entryOf(extra),
+        recordingType: extra.recordingType,
       })),
-      problems: source.problems,
+      problems: source.problems.map((problem) => ({
+        ...problem,
+        savedAs: problem.path ? (savedAs.get(problem.path) ?? null) : null,
+      })),
     },
     null,
     2,
