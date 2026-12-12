@@ -28,6 +28,7 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 - Leaving the page closes your backup. Back or Forward returns to the first screen.
 - On a computer set to a different time zone from your phone, days and times follow the time zone your backup was made in. The page and the download say which time zone they use.
 - After Download everything, the page says your browser is saving the file, and to check your downloads when it finishes.
+- In `logbook.md`, characters such as `*`, `#`, `<`, and `[` in your words and names show as you wrote them instead of turning into formatting, and every line of an entry stays inside its quote.
 
 ### Removed
 

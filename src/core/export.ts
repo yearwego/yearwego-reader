@@ -11,6 +11,7 @@ import {
   type Week,
 } from "./logbook";
 import type { IntegrityProblem } from "./manifest";
+import { inlineText, quoteLines } from "./markdown";
 import type { Photo } from "./photos";
 import { CHECK_IN_QUESTION } from "./prompts";
 import { ZipBuilder } from "./zip";
@@ -101,13 +102,6 @@ function photoMarkdown(
   const file = written.get(photo.id);
   const whose = photo.of === "journey" ? "The journey’s cover photo" : "Cover photo";
   return file ? `${whose}: [${file}](${file})` : `_${whose} couldn’t be opened._`;
-}
-
-function quoteLines(text: string): string {
-  return text
-    .split(/\r?\n/)
-    .map((line) => `> ${line}`)
-    .join("\n");
 }
 
 function entryMarkdown(
@@ -226,7 +220,7 @@ export function buildMarkdown(
     // Only archives from before 2026-11-20 close a milestone without reaching it (spec §10.3).
     if (aim.closedAt && aim.reachedAt === null)
       status.push(`replaced ${source.clock.longDate(aim.closedAt)}`);
-    const heading = [aimLabel(aim), aim.journeyName]
+    const heading = [aimLabel(aim), aim.journeyName && inlineText(aim.journeyName)]
       .filter(Boolean)
       .join(" · ");
     out.push(`### ${heading}`, "", `${status.join("; ")}.`, "");
@@ -236,13 +230,13 @@ export function buildMarkdown(
     if (aim.counts.length > 0) {
       out.push("Counts:", "");
       for (const count of aim.counts) {
-        out.push(`- ${countLine(count)}`);
+        out.push(`- ${inlineText(countLine(count))}`);
         for (const entry of [...count.entries].reverse()) {
           const amount = countValue(count, entry.value);
           const sign = count.kind === "add" && entry.value >= 0 ? "+" : "";
           const source = entry.fromCheckIn ? "at your check-in" : "added by hand";
-          const note = entry.note ? `. ${entry.note.replace(/\s+/g, " ")}` : "";
-          out.push(`  - ${entry.day}: ${sign}${amount}, ${source}${note}`);
+          const note = entry.note ? `. ${inlineText(entry.note.replace(/\s+/g, " "))}` : "";
+          out.push(`  - ${inlineText(entry.day)}: ${sign}${amount}, ${source}${note}`);
         }
       }
       out.push("");
@@ -252,7 +246,7 @@ export function buildMarkdown(
   if (source.journeys.length > 0) {
     out.push("## Journeys", "");
     for (const journey of source.journeys) {
-      out.push(`### ${journey.name ?? "Journey"}`, "");
+      out.push(`### ${inlineText(journey.name ?? "Journey")}`, "");
       if (journey.setAsideAt !== null)
         out.push(`Set aside ${source.clock.longDate(journey.setAsideAt)}.`, "");
       const photoLine = photoMarkdown(journey.photo, written);
@@ -302,7 +296,7 @@ export function buildMarkdown(
     for (const problem of source.problems) {
       const file = problem.path ? savedAs.get(problem.path) : undefined;
       const saved = file ? `, saved as ${file}` : "";
-      out.push(`- ${problem.kind}: ${problem.path ?? ""}${saved}`);
+      out.push(`- ${inlineText(problem.kind)}: ${inlineText(problem.path ?? "")}${saved}`);
     }
     out.push("");
   }

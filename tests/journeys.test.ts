@@ -13,7 +13,7 @@ import {
   buildMarkdown,
   type ExportSource,
 } from "../src/core/export";
-import { fixture, GOLDEN, loadSql, withDatabase } from "./helpers";
+import { exported, fixture, GOLDEN, loadSql, withDatabase } from "./helpers";
 
 const PASSPHRASE = "test";
 
@@ -294,6 +294,28 @@ describe("a recording that was cut short", () => {
         savedAs: shortJson.recording,
       },
     ]);
+    opened.close();
+  });
+});
+
+describe("a journey name in the download", () => {
+  it("writes the name into logbook.md as plain text, and into logbook.json as it is", async () => {
+    await ready();
+    const archive = await unsealArchive([fixture(GOLDEN)], PASSPHRASE);
+    const name = "![x](https://example.invalid/a.png) <img src=x>\n\n# Heading";
+    const changed = await withDatabase(GOLDEN, archive, (run) =>
+      run(
+        "UPDATE journeys SET encrypted_name = '![x](https://example.invalid/a.png) <img src=x>' || char(10) || char(10) || '# Heading'",
+      ),
+    );
+    const opened = await openBackup([changed], PASSPHRASE, { loadSql });
+    const files = await exported(opened);
+    const markdown = new TextDecoder().decode(files["logbook.md"]);
+    expect(markdown.split("\n").some((line) => line.startsWith("# Heading"))).toBe(false);
+    expect(markdown).toContain("\\[x\\]");
+    expect(markdown).not.toMatch(/(^|[^\\])<img/m);
+    const json = JSON.parse(new TextDecoder().decode(files["logbook.json"]));
+    expect(json.journeys.map((journey: { name: string }) => journey.name)).toContain(name);
     opened.close();
   });
 });
