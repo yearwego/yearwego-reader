@@ -425,6 +425,22 @@ describe('a golden archive with cover photos (spec §8.3)', () => {
     ]);
   });
 
+  it('saves a journey’s cover photo that no milestone shows', async () => {
+    const unlinked = await withDatabase(GOLDEN_PHOTOS, archive, (run) => run('DELETE FROM journey_milestones'));
+    const opened = await openBackup([unlinked], PASSPHRASE, { loadSql });
+    expect(opened.aims.map((aim) => aim.photo?.of ?? null)).toEqual(['milestone', null]);
+    const files = await exported(opened);
+    const covers = Object.keys(files).filter((name) => name.startsWith('covers/'));
+    expect(covers).toHaveLength(2);
+    const markdown = new TextDecoder().decode(files['logbook.md']);
+    const journeys = markdown.slice(markdown.indexOf('## Journeys'), markdown.indexOf('## Days'));
+    expect(journeys).toMatch(/The journey’s cover photo: \[covers\/.+-journey\.jpg\]/);
+    const json = JSON.parse(new TextDecoder().decode(files['logbook.json']));
+    const journeyFiles = json.journeys.map((journey: { photo: { file: string } | null }) => journey.photo?.file);
+    expect(journeyFiles).toContain(covers.find((name) => name.endsWith('-journey.jpg')));
+    opened.close();
+  });
+
   it('shows no photo, and says so, when its file is damaged', async () => {
     const damaged = await resealWith(GOLDEN_PHOTOS, archive, (inner) => {
       const path = Object.keys(inner).find((name) => name.startsWith('photos/'))!;

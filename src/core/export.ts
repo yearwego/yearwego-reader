@@ -11,6 +11,7 @@ import {
   type Week,
 } from "./logbook";
 import type { IntegrityProblem } from "./manifest";
+import type { Photo } from "./photos";
 import { CHECK_IN_QUESTION } from "./prompts";
 import { ZipBuilder } from "./zip";
 
@@ -72,12 +73,13 @@ function planFileNames(source: ExportSource): FilePlan {
  *  one repeats. Each photo once, though a journey's shows on each of its milestones. */
 function planPhotos(
   aims: Aim[],
+  journeys: Journey[],
   clock: Clock,
 ): Map<string, { path: string; jpeg: Uint8Array }> {
   const plan = new Map<string, { path: string; jpeg: Uint8Array }>();
   const used = new Set<string>();
-  const photos = aims
-    .map((aim) => aim.photo)
+  const photos = [...aims, ...journeys]
+    .map((owner) => owner.photo)
     .filter((photo): photo is NonNullable<typeof photo> => !!photo?.jpeg)
     .sort((a, b) => a.createdAt - b.createdAt);
   for (const photo of photos) {
@@ -91,10 +93,13 @@ function planPhotos(
   return plan;
 }
 
-function photoMarkdown(aim: Aim, written: Map<string, string>): string | null {
-  if (!aim.photo) return null;
-  const file = written.get(aim.photo.id);
-  const whose = aim.photo.of === "journey" ? "The journey’s cover photo" : "Cover photo";
+function photoMarkdown(
+  photo: Photo | null,
+  written: Map<string, string>,
+): string | null {
+  if (!photo) return null;
+  const file = written.get(photo.id);
+  const whose = photo.of === "journey" ? "The journey’s cover photo" : "Cover photo";
   return file ? `${whose}: [${file}](${file})` : `_${whose} couldn’t be opened._`;
 }
 
@@ -146,7 +151,7 @@ export async function buildExport(source: ExportSource): Promise<Blob> {
     written.set(entry.recordingId, path);
   }
 
-  for (const [id, photo] of planPhotos(source.aims, source.clock)) {
+  for (const [id, photo] of planPhotos(source.aims, source.journeys, source.clock)) {
     zip.add(photo.path, photo.jpeg, false);
     written.set(id, photo.path);
   }
@@ -188,7 +193,7 @@ export function buildMarkdown(
       .filter(Boolean)
       .join(" · ");
     out.push(`### ${heading}`, "", `${status.join("; ")}.`, "");
-    const photoLine = photoMarkdown(aim, written);
+    const photoLine = photoMarkdown(aim.photo, written);
     if (photoLine) out.push(photoLine, "");
     out.push(
       entryMarkdown(aim.entry, written.get(aim.entry.recordingId) ?? null),
@@ -216,6 +221,8 @@ export function buildMarkdown(
       out.push(`### ${journey.name ?? "Journey"}`, "");
       if (journey.setAsideAt !== null)
         out.push(`Set aside ${source.clock.longDate(journey.setAsideAt)}.`, "");
+      const photoLine = photoMarkdown(journey.photo, written);
+      if (photoLine) out.push(photoLine, "");
       for (const entry of [journey.why, journey.setAsideReason]) {
         if (entry)
           out.push(
@@ -351,6 +358,9 @@ export function buildJson(
       journeys: source.journeys.map((journey) => ({
         name: journey.name,
         setAsideAt: iso(journey.setAsideAt),
+        photo: journey.photo
+          ? { file: written.get(journey.photo.id) ?? null }
+          : null,
         why: entryJson(journey.why, written),
         setAsideReason: entryJson(journey.setAsideReason, written),
       })),

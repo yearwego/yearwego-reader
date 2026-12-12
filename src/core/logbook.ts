@@ -64,6 +64,7 @@ export type Journey = {
   setAsideAt: number | null;
   why: Entry | null;
   setAsideReason: Entry | null;
+  photo: Photo | null;
 };
 
 export type Week = {
@@ -252,6 +253,7 @@ export class LogbookBuilder {
         setAsideAt: asNumber(row.set_aside_at),
         why: this.entryById(asString(row.why_recording_id), 'why'),
         setAsideReason: this.entryById(asString(row.set_aside_recording_id), 'set-aside'),
+        photo: this.photos.journeys.get(asString(row.journey_id) ?? '') ?? null,
       },
     }));
     listed.sort((a, b) => journeyOrder(a.journey, a.position, b.journey, b.position));

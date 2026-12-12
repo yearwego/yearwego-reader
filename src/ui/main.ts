@@ -780,7 +780,7 @@ function renderLogbook(backup: OpenedBackup) {
     h(
       'p',
       { class: 'lede' },
-      backup.aims.some((aim) => aim.photo?.jpeg)
+      [...backup.aims, ...backup.journeys].some((owner) => owner.photo?.jpeg)
         ? 'Download everything saves one zip file with every recording as an .aac audio file, each cover photo as a .jpg image, every day in words (logbook.md), and the same in JSON (logbook.json).'
         : 'Download everything saves one zip file with every recording as an .aac audio file, every day in words (logbook.md), and the same in JSON (logbook.json).',
     ),

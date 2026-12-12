@@ -49,6 +49,7 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 - A recording with no words in it says “No words were heard.” instead of “Not transcribed.”
 - An answer after “I did it” is captioned by the question it answered, such as What you learned, as in the app.
 - A count with numbers that couldn’t be read says so, and no longer shows a total of 0 when none could.
+- Download everything saves every journey’s cover photo, including one no milestone shows.
 
 ## 2026-11-12
 
