@@ -755,7 +755,7 @@ function renderLogbook(backup: OpenedBackup) {
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      status.textContent = `Saved yearwego-logbook-${stamp}.zip to your downloads.`;
+      status.textContent = `Your browser is saving yearwego-logbook-${stamp}.zip. Check your downloads when it finishes.`;
     } catch (caught) {
       if (opened !== backup) return;
       status.textContent =

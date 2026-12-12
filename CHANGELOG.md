@@ -27,6 +27,7 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 - The page asks your browser not to translate it.
 - Leaving the page closes your backup. Back or Forward returns to the first screen.
 - On a computer set to a different time zone from your phone, days and times follow the time zone your backup was made in. The page and the download say which time zone they use.
+- After Download everything, the page says your browser is saving the file, and to check your downloads when it finishes.
 
 ### Removed
 
