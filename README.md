@@ -3,7 +3,7 @@
 Open a YearWeGo backup on your own computer, without the app. You get your Logbook back: where you’re headed, every day’s intention, whether you did it, your answer, and every recording. One button saves all of it as ordinary files.
 
 - **One file.** `dist/yearwego-reader.html` holds everything it needs. Save it anywhere and open it in Safari, Chrome, Firefox, or Edge, even with no internet connection.
-- **Your backup stays with you.** The page is built not to send anything over the network. Its Content-Security-Policy (`connect-src 'none'`) makes your browser refuse any network request, upload, or connection the page tries, and the code never navigates away. You can see the policy in your browser’s developer tools, and **How to audit** below shows how to check the rest.
+- **Your backup stays with you.** The page is built not to send anything over the network. Its Content-Security-Policy (`connect-src 'none'`) makes your browser refuse every fetch, upload, beacon, and socket the page tries, and every WebRTC connection where the browser supports blocking it. The code never navigates away. You can see the policy in your browser’s developer tools, and **How to audit** below shows how to check the rest.
 - **Read only.** It never changes your backup.
 - **Use a computer.** Your backup and both passphrase steps need more memory than most phones give a web page.
 
@@ -51,14 +51,15 @@ You don’t have to take our word for any of this. Everything the page does can 
 | sql.js | 1.14.2 | `dist/sql-wasm-browser.wasm` | 658,410 | `38c14f6e379210bc942bdc4ebca44e7bfdb4318ecc1c72ca666a28fdce96670a` |
 <!-- /wasm -->
 
-- **What your browser blocks.** The Content-Security-Policy refuses every fetch, upload, beacon, and socket (`connect-src 'none'`), anything loaded from elsewhere, including images, fonts, and frames (`default-src 'none'`), and every form submission (`form-action 'none'`). The page’s fonts are built into the file and allowed only from there (`font-src data:`).
-- **What it can’t block.** No Content-Security-Policy can stop a script from sending the tab to another address, which could carry data in the URL. So the reader is written never to navigate or open a window. To check, run `grep -rnE "location|window\.open|\.click\(|history\." src/ dist/yearwego-reader.html`:
+- **What your browser blocks.** The Content-Security-Policy refuses every fetch, upload, beacon, and socket (`connect-src 'none'`), every WebRTC connection where the browser supports blocking it (`webrtc 'block'`), anything loaded from elsewhere, including images, fonts, and frames (`default-src 'none'`), and every form submission (`form-action 'none'`). The page’s fonts are built into the file and allowed only from there (`font-src data:`).
+- **What it can’t block.** No Content-Security-Policy can stop a script from sending the tab to another address, which could carry data in the URL. So the reader is written never to navigate or open a window. In a browser that doesn’t support `webrtc 'block'`, the policy can’t stop a WebRTC connection either, so the page holds none. To check both, run `grep -rnE "location|window\.open|\.click\(|history\.|fetch\(|XMLHttpRequest|RTCPeerConnection|dns-prefetch|preconnect" src/ dist/yearwego-reader.html`:
   - the one `.click()` is **Download everything**, on a link to a `blob:` address the page made itself, so it saves a file and goes nowhere;
   - the one `location` is sql.js reading its own address, never changing it;
-  - `allocation` is a word in an error check.
+  - `allocation` is a word in an error check and in its comment;
+  - the two `fetch(` are sql.js’s loaders for when it isn’t handed its WebAssembly, and the two `XMLHttpRequest` are libsodium’s and sql.js’s loaders for web workers. The page never runs them, since both libraries are handed their WebAssembly directly, and `connect-src 'none'` would refuse them;
+  - there is no `RTCPeerConnection`, `dns-prefetch`, or `preconnect`.
 
   The one link is the YearWeGo wordmark at the top, to `https://yearwego.com/`. It is a plain link you click, written into the page, never built from your backup. It opens in a new tab, so your open backup stays where it is, and `rel="noreferrer"` with the page’s `no-referrer` policy keeps it from saying where you came from. `grep -n "href:" src/ui/main.ts` finds it, beside the `blob:` download link.
-- **One more thing grep will find.** libsodium and sql.js each carry an `XMLHttpRequest` loader for web workers. The page never runs it, since both libraries are handed their WebAssembly directly, and `connect-src 'none'` would refuse it.
 
 ## The format
 

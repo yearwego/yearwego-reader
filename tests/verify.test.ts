@@ -46,6 +46,26 @@ describe('verify', () => {
     });
   });
 
+  it('holds only the network calls the README lists', () => {
+    const text = built.toString('utf8');
+    const count = (name: string) => text.split(name).length - 1;
+    expect(count('fetch(')).toBe(2);
+    expect(count('XMLHttpRequest')).toBe(2);
+    for (const name of [
+      'RTCPeerConnection',
+      'WebSocket',
+      'sendBeacon',
+      'EventSource',
+      'dns-prefetch',
+      'preconnect',
+      'importScripts',
+      'new Worker',
+      'modulepreload-polyfill',
+    ]) {
+      expect(count(name), name).toBe(0);
+    }
+  });
+
   it('lists the same WebAssembly in the README', () => {
     expect(readFileSync('README.md', 'utf8')).toContain(wasmMarkdown(embeddedWasm()));
   });

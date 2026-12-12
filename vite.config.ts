@@ -3,7 +3,7 @@ import { viteSingleFile } from 'vite-plugin-singlefile';
 import { licenseComment, licenseNotices, packageNameOf } from './scripts/licenses.ts';
 import { embeddedWasm, findWasmBase64, sqlWasm, wasmComment } from './scripts/wasm.ts';
 
-// connect-src 'none' blocks fetch, XHR, beacons, and sockets. No CSP directive can stop a script
+// connect-src 'none' blocks fetch, XHR, beacons, and sockets; webrtc 'block' blocks WebRTC where supported. No CSP directive can stop a script
 // navigating the tab, so the reader is also written never to navigate (README, How to audit).
 // 'wasm-unsafe-eval' lets libsodium and SQLite compile their WebAssembly; nothing needs plain 'unsafe-eval'.
 export const CONTENT_SECURITY_POLICY = [
@@ -14,6 +14,7 @@ export const CONTENT_SECURITY_POLICY = [
   'font-src data:',
   'media-src blob:',
   "connect-src 'none'",
+  "webrtc 'block'",
   "form-action 'none'",
   "base-uri 'none'",
 ].join('; ');
