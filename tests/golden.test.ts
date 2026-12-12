@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { unzipSync, zipSync } from 'fflate';
 import sodium from 'libsodium-wrappers-sumo';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -13,7 +14,7 @@ import {
   type UnsealedArchive,
 } from '../src/core';
 import { ready } from '../src/core/crypto';
-import { BackupDatabase, type SqlLoader } from '../src/core/database';
+import { BackupDatabase, READ_TABLES, type SqlLoader } from '../src/core/database';
 import {
   archiveKey,
   asFile,
@@ -313,6 +314,54 @@ describe('the key row (spec §7.1)', () => {
       ),
       'damaged',
     );
+  });
+});
+
+describe('the database’s tables', () => {
+  let archive: UnsealedArchive;
+
+  beforeAll(async () => {
+    await ready();
+    archive = await unsealArchive([fixture(GOLDEN)], PASSPHRASE);
+  });
+
+  const unlockChanged = async (statements: string) => {
+    const changed = await withDatabase(GOLDEN, archive, (run) => run(statements));
+    return unlockBackup(await unsealArchive([changed], PASSPHRASE), { loadSql });
+  };
+
+  it('refuses a database where a table is a view', async () => {
+    await expectReaderError(
+      unlockChanged('ALTER TABLE sessions RENAME TO sessions_kept; CREATE VIEW sessions AS SELECT * FROM sessions_kept'),
+      'damaged',
+    );
+  });
+
+  it('refuses a database with a generated column', async () => {
+    await expectReaderError(
+      unlockChanged('ALTER TABLE recordings ADD COLUMN extra BLOB GENERATED ALWAYS AS (zeroblob(16)) VIRTUAL'),
+      'damaged',
+    );
+  });
+
+  it('opens with trusted schema off', async () => {
+    const files = await innerFiles(archive);
+    const path = Object.keys(files).find((name) => name.endsWith('.yearwego.backup.db'))!;
+    const db = await BackupDatabase.open(loadSql, files[path]!);
+    expect(db.all('PRAGMA trusted_schema')).toEqual([{ trusted_schema: 0 }]);
+    db.close();
+  });
+
+  it('lists every table the reader reads', () => {
+    const folder = new URL('../src/core/', import.meta.url);
+    const read = new Set<string>();
+    for (const file of readdirSync(folder).filter((name) => name.endsWith('.ts'))) {
+      const source = readFileSync(new URL(file, folder), 'utf8');
+      for (const [, table] of source.matchAll(/\b(?:FROM|JOIN)\s+([a-z_]+)/g)) {
+        if (table !== 'sqlite_master') read.add(table!);
+      }
+    }
+    expect([...read].sort()).toEqual([...READ_TABLES].sort());
   });
 });
 

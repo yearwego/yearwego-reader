@@ -5,6 +5,42 @@ export type SqlLoader = () => Promise<SqlJsStatic>;
 
 export type Row = Record<string, SqlValue>;
 
+/** Every table the reader queries. */
+export const READ_TABLES = [
+  'crypto_key_backups',
+  'crypto_keys',
+  'journey_milestones',
+  'journeys',
+  'measure_entries',
+  'measures',
+  'milestone_measures',
+  'milestones',
+  'photos',
+  'recordings',
+  'sessions',
+  'transcripts',
+] as const;
+
+function hasGeneratedColumn(db: Database, table: string): boolean {
+  const [info] = db.exec(`PRAGMA table_xinfo("${table.replaceAll('"', '""')}")`);
+  if (!info) return false;
+  const hidden = info.columns.indexOf('hidden');
+  return info.values.some((column) => Number(column[hidden]) !== 0);
+}
+
+function refuseAllButPlainTables(db: Database): void {
+  const names = READ_TABLES.map((name) => `'${name}'`).join(', ');
+  const [found] = db.exec(
+    `SELECT type, name, sql FROM sqlite_master WHERE type IN ('table', 'view') AND lower(name) IN (${names})`,
+  );
+  for (const [type, name, sql] of found?.values ?? []) {
+    const virtual = /^\s*CREATE\s+VIRTUAL\s+TABLE/i.test(String(sql ?? ''));
+    if (type !== 'table' || virtual || hasGeneratedColumn(db, String(name))) {
+      throw new ReaderError('damaged', 'A table the reader reads isn’t a plain table.');
+    }
+  }
+}
+
 export class BackupDatabase {
   private readonly db: Database;
 
@@ -14,11 +50,15 @@ export class BackupDatabase {
 
   static async open(loadSql: SqlLoader, bytes: Uint8Array): Promise<BackupDatabase> {
     const SQL = await loadSql();
-    let db: Database;
+    let db: Database | undefined;
     try {
       db = new SQL.Database(bytes);
       db.exec('SELECT count(*) FROM sqlite_master');
+      db.exec('PRAGMA trusted_schema = OFF');
+      refuseAllButPlainTables(db);
     } catch (error) {
+      db?.close();
+      if (error instanceof ReaderError) throw error;
       if (isOutOfMemory(error)) throw new ReaderError('out-of-memory', String(error));
       throw new ReaderError('damaged', `The database did not open: ${String(error)}`);
     }
