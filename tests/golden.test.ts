@@ -669,3 +669,14 @@ describe('a backup from a newer app', () => {
     }
   });
 });
+
+describe('closing a backup', () => {
+  it('stops a download that is still being made', async () => {
+    await ready();
+    const backup = await openBackup([fixture(GOLDEN)], PASSPHRASE, { loadSql });
+    const pending = backup.exportAll();
+    backup.close();
+    await expect(pending).rejects.toThrow();
+    await expect(backup.exportAll()).rejects.toThrow();
+  });
+});

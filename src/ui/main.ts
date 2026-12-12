@@ -757,6 +757,7 @@ function renderLogbook(backup: OpenedBackup) {
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
       status.textContent = `Saved yearwego-logbook-${stamp}.zip to your downloads.`;
     } catch (caught) {
+      if (opened !== backup) return;
       status.textContent =
         caught instanceof ReaderError ? caught.message : 'That file couldn’t be made. Close other tabs and try again.';
     } finally {

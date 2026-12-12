@@ -124,6 +124,11 @@ async function readBackup(archive: UnsealedArchive, db: BackupDatabase, keys: Ke
     });
   };
 
+  let closed = false;
+  const stopIfClosed = () => {
+    if (closed) throw new Error('The backup was closed.');
+  };
+
   const info: BackupInfo = {
     createdAt: archive.manifest?.created_at ?? null,
     appVersion: archive.manifest?.app?.version ?? null,
@@ -140,8 +145,9 @@ async function readBackup(archive: UnsealedArchive, db: BackupDatabase, keys: Ke
     weeks,
     extras,
     decryptAudio,
-    exportAll: () =>
-      buildExport({
+    exportAll: async () => {
+      stopIfClosed();
+      const file = await buildExport({
         backupCreatedAt: info.createdAt,
         appVersion: info.appVersion,
         clock,
@@ -152,11 +158,17 @@ async function readBackup(archive: UnsealedArchive, db: BackupDatabase, keys: Ke
         extras,
         problems: archive.integrity.problems,
         decryptAudio: async (entry): Promise<DecryptedAudio | null> => {
+          stopIfClosed();
           const result = await decryptAudio(entry);
+          stopIfClosed();
           return result.ok ? result.audio : null;
         },
-      }),
+      });
+      stopIfClosed();
+      return file;
+    },
     close: () => {
+      closed = true;
       keys.wipe();
       for (const photo of [...builder.photos.journeys.values(), ...builder.photos.milestones.values()]) {
         photo.jpeg?.fill(0);
