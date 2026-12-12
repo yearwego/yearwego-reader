@@ -110,6 +110,7 @@ export default defineConfig({
   ],
   build: {
     target: 'es2022',
+    modulePreload: { polyfill: false },
     // Unminified so a person can read the shipped code; the libraries' WebAssembly is checked by hash instead.
     minify: false,
     assetsInlineLimit: Number.MAX_SAFE_INTEGER,
