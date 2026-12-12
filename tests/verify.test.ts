@@ -66,6 +66,13 @@ describe('verify', () => {
     }
   });
 
+  it('builds every element from text, never from markup', () => {
+    const text = built.toString('utf8');
+    for (const name of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'createContextualFragment', 'DOMParser', 'srcdoc', 'document.write']) {
+      expect(text.includes(name), name).toBe(false);
+    }
+  });
+
   it('lists the same WebAssembly in the README', () => {
     expect(readFileSync('README.md', 'utf8')).toContain(wasmMarkdown(embeddedWasm()));
   });
