@@ -54,6 +54,7 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 - In the download, a recording that was cut short says so, and a file that didn’t pass its check is named by the file you got.
 - Opening a backup keeps going while you use another tab.
 - Playing a recording pauses any other that is playing.
+- If your browser can’t play a recording, the page says so and points to Download everything.
 
 ## 2026-11-12
 

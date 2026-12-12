@@ -450,6 +450,15 @@ function openingView(names: string): Progress {
   return { view, onProgress };
 }
 
+/** Replaces a player with a sentence, and moves focus to it when focus was in the player or nowhere. */
+function playerMessage(container: HTMLElement, text: string) {
+  const active = document.activeElement;
+  const hadFocus = !active || active === document.body || container.contains(active);
+  const message = h('p', { class: 'meta', role: 'status', tabindex: '-1' }, text);
+  container.replaceChildren(message);
+  if (hadFocus) message.focus();
+}
+
 /** A play button with the recording's length; it decrypts and opens a player only when pressed. */
 function playerFor(backup: OpenedBackup, entry: Entry, label: string): HTMLElement | null {
   if (!entry.audioPath) return null;
@@ -484,6 +493,10 @@ function playerFor(backup: OpenedBackup, entry: Entry, label: string): HTMLEleme
     }
     if (!result.ok) {
       container.replaceChildren(h('p', { class: 'meta' }, 'This recording is damaged and can’t be played.'));
+      return;
+    }
+    if (result.audio.bytes.length === 0) {
+      playerMessage(container, 'This recording was cut short before any sound was saved.');
       return;
     }
     stopPlayback?.();
@@ -530,6 +543,15 @@ function playerFor(backup: OpenedBackup, entry: Entry, label: string): HTMLEleme
     });
     audio.addEventListener('pause', () => showPlaying(false));
     audio.addEventListener('ended', () => showPlaying(false));
+    audio.addEventListener('error', () => {
+      if (!audio.isConnected) return;
+      stop();
+      releaseBlobUrl(url);
+      playerMessage(
+        container,
+        'This browser can’t play this recording. Download everything saves it as a file you can play in another app.',
+      );
+    });
     toggle.addEventListener('click', () => {
       if (audio.paused) void audio.play().catch(() => {});
       else audio.pause();
