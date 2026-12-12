@@ -1,4 +1,5 @@
 import {
+  answerLabel,
   CHECK_IN_QUESTION,
   countLine,
   coverPhotoPosition,
@@ -615,12 +616,6 @@ function earlierAimCard(backup: OpenedBackup, aim: Aim): HTMLElement {
   );
 }
 
-function followUpCaption(entry: Entry): string {
-  if (entry.recordingType === 'celebration') return 'What you’re proud of';
-  if (entry.recordingType === 'fail_reason') return 'What got in the way';
-  return (entry.question ?? 'Answer').replace(/\?$/, '');
-}
-
 function railRow(node: HTMLElement, card: HTMLElement, links: { prev: boolean; next: boolean }): HTMLElement {
   const rail = h('div', { class: 'rail', 'aria-hidden': 'true' }, node);
   rail.classList.toggle('has-prev', links.prev);
@@ -656,7 +651,7 @@ function dayCard(backup: OpenedBackup, day: Day): HTMLElement {
   if (answered) {
     const outcome = h('span', { class: 'visually-hidden' }, `${CHECK_IN_QUESTION} ${outcomeWords(day.outcome)}. `);
     const caption = day.answer
-      ? h('p', { class: 'caption' }, outcome, `${followUpCaption(day.answer)} · ${backup.clock.timeOfDay(day.answer.createdAt)}`)
+      ? h('p', { class: 'caption' }, outcome, `${answerLabel(day.answer)} · ${backup.clock.timeOfDay(day.answer.createdAt)}`)
       : h('p', { class: 'caption' }, outcome, outcomeWords(day.outcome));
     rows.push(
       railRow(

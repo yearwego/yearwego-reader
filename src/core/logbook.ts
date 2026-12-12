@@ -12,6 +12,8 @@ export type Entry = {
   recordingId: string;
   kind: EntryKind;
   recordingType: string;
+  /** The app’s key for the question it answered; null before keys were stored. */
+  promptKey: string | null;
   question: string | null;
   createdAt: number;
   typed: boolean;
@@ -170,6 +172,7 @@ export class LogbookBuilder {
       recordingId,
       kind,
       recordingType,
+      promptKey: asString(row.prompt_key),
       question: questionFor(asString(row.prompt_key), flow, recordingType),
       createdAt: asNumber(row.recording_created_at) ?? 0,
       typed: src === null,
