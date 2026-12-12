@@ -53,6 +53,7 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 - Download everything saves every journey’s cover photo, including one no milestone shows.
 - In the download, a recording that was cut short says so, and a file that didn’t pass its check is named by the file you got.
 - Opening a backup keeps going while you use another tab.
+- Playing a recording pauses any other that is playing.
 
 ## 2026-11-12
 

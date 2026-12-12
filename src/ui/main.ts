@@ -58,6 +58,7 @@ const top = document.getElementById('top')!;
 const app = document.getElementById('app')!;
 const footer = document.getElementById('footer')!;
 const blobUrls: string[] = [];
+const photoUrls = new Map<string, string>();
 let opened: OpenedBackup | null = null;
 let visit = 0;
 let stopPlayback: (() => void) | null = null;
@@ -77,6 +78,13 @@ function clearBlobUrls() {
   stopPlayback?.();
   stopPlayback = null;
   for (const url of blobUrls.splice(0)) URL.revokeObjectURL(url);
+  photoUrls.clear();
+}
+
+function releaseBlobUrl(url: string) {
+  URL.revokeObjectURL(url);
+  const index = blobUrls.indexOf(url);
+  if (index !== -1) blobUrls.splice(index, 1);
 }
 
 /** Each file is read a slice at a time as it opens, never loaded whole. */
@@ -508,9 +516,18 @@ function playerFor(backup: OpenedBackup, entry: Entry, label: string): HTMLEleme
       toggle.setAttribute('aria-label', `${playing ? 'Pause' : 'Play'} ${label}`);
     };
 
+    const stop = () => {
+      audio.pause();
+      if (stopPlayback === stop) stopPlayback = null;
+    };
+
     audio.addEventListener('timeupdate', paint);
     audio.addEventListener('loadedmetadata', paint);
-    audio.addEventListener('play', () => showPlaying(true));
+    audio.addEventListener('play', () => {
+      if (stopPlayback && stopPlayback !== stop) stopPlayback();
+      stopPlayback = stop;
+      showPlaying(true);
+    });
     audio.addEventListener('pause', () => showPlaying(false));
     audio.addEventListener('ended', () => showPlaying(false));
     toggle.addEventListener('click', () => {
@@ -522,12 +539,9 @@ function playerFor(backup: OpenedBackup, entry: Entry, label: string): HTMLEleme
       paint();
     });
 
-    const stop = () => {
-      audio.pause();
-      if (stopPlayback === stop) stopPlayback = null;
-    };
     close.addEventListener('click', () => {
       stop();
+      releaseBlobUrl(url);
       showChip().focus();
     });
     stopPlayback = stop;
@@ -560,8 +574,12 @@ function coverPhotoFor(aim: Aim): HTMLElement | null {
   if (!photo) return null;
   const whose = photo.of === 'journey' ? 'The journey’s cover photo' : 'Cover photo';
   if (!photo.jpeg) return h('p', { class: 'missing' }, `${whose} couldn’t be opened.`);
-  const url = URL.createObjectURL(new Blob([photo.jpeg as BlobPart], { type: 'image/jpeg' }));
-  blobUrls.push(url);
+  let url = photoUrls.get(photo.id);
+  if (!url) {
+    url = URL.createObjectURL(new Blob([photo.jpeg as BlobPart], { type: 'image/jpeg' }));
+    blobUrls.push(url);
+    photoUrls.set(photo.id, url);
+  }
   const { x, y } = coverPhotoPosition(photo, COVER_ASPECT);
   return h('img', { class: 'cover-photo', src: url, alt: whose, style: `object-position: ${x}% ${y}%` });
 }
