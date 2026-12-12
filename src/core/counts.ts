@@ -1,3 +1,4 @@
+import { clockFor } from './clock';
 import { aad, open, splitPacked, unpadText, wipe } from './crypto';
 import { asBytes, asNumber, asString, type BackupDatabase } from './database';
 import type { KeyRing } from './keys';
@@ -43,12 +44,6 @@ export type CountMilestone = { id: string; createdAt: number; reachedAt: number 
 
 const FORMATS = new Set<CountFormat>(['number', 'time', 'weight', 'distance', 'money', 'percent']);
 
-function localDay(ms: number): string {
-  const at = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
-}
-
 function openText(key: Uint8Array | null, packed: Uint8Array | null, aadText: string): string | null {
   if (!key || !packed) return null;
   const split = splitPacked(packed);
@@ -83,6 +78,7 @@ export function readCounts(
   keys: KeyRing,
   milestones: readonly CountMilestone[],
   now = Date.now(),
+  dayOf: (ms: number) => string = clockFor(null).day,
 ): Map<string, Count[]> {
   const result = new Map<string, Count[]>();
   const entriesByMeasure = new Map<string, StoredEntry[]>();
@@ -132,8 +128,9 @@ export function readCounts(
     const baselineBytes = asBytes(row.encrypted_baseline);
     const baseline = baselineBytes ? openNumber(key, baselineBytes, aad.milestoneMeasureBaseline(id)) : null;
     const baselineDay = baseline === null ? null : asString(row.baseline_day);
-    const from = baselineDay ?? localDay(milestone.createdAt);
-    const to = localDay(milestone.reachedAt ?? now);
+    const from = baselineDay ?? dayOf(milestone.createdAt);
+    const reached = dayOf(milestone.reachedAt ?? now);
+    const to = reached < from ? from : reached;
     const all = entriesByMeasure.get(measureId) ?? [];
     const inWindow = all.filter((entry) => entry.day >= from && entry.day <= to);
     const entries = inWindow.flatMap((entry): CountEntry[] =>
@@ -231,19 +228,23 @@ export function countValue(count: Pick<Count, 'format' | 'unit' | 'unitLabel' | 
   }
 }
 
+function valueParts(count: Count): string[] {
+  if (count.kind === 'add') return [`${countValue(count, count.total ?? 0)} so far`];
+  const parts = [count.total === null ? 'no reading yet' : `${countValue(count, count.total)} latest`];
+  if (count.start !== null) parts.push(`started ${countValue(count, count.start)}`);
+  return parts;
+}
+
 /** One line for a count: “Books · 26 so far · goal 24”, “Mile time · 9:48 latest · started 11:22 ·
  *  goal 7:30”, “Dinners · 3 so far · goal 1 each month”. */
 export function countLine(count: Count): string {
   const parts = [count.name ?? 'A count that couldn’t be read'];
-  if (count.kind === 'add') {
-    parts.push(`${countValue(count, count.total ?? 0)} so far`);
-  } else {
-    parts.push(count.total === null ? 'no reading yet' : `${countValue(count, count.total)} latest`);
-    if (count.start !== null) parts.push(`started ${countValue(count, count.start)}`);
-  }
+  const noneOpened = count.unreadable && count.entries.length === 0 && count.baseline === null;
+  if (!noneOpened) parts.push(...valueParts(count));
   if (count.goal !== null) {
     const each = count.goalEach ? ` each ${count.goalEach}` : '';
     parts.push(`goal ${countValue(count, count.goal)}${each}`);
   }
+  if (count.unreadable) parts.push('some of it couldn’t be read');
   return parts.join(' · ');
 }

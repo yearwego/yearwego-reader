@@ -1,5 +1,5 @@
 import sodium from 'libsodium-wrappers-sumo';
-import { isOutOfMemory } from './errors';
+import { isOutOfMemory, ReaderError } from './errors';
 
 export type KdfParams = {
   keyLength: number;
@@ -15,9 +15,6 @@ export const KDF_V1: KdfParams = {
   algorithm: 2,
 };
 
-const MAX_MEM_LIMIT = 1_073_741_824;
-const MAX_OPS_LIMIT = 10;
-
 export async function ready(): Promise<typeof sodium> {
   await sodium.ready;
   return sodium;
@@ -27,26 +24,30 @@ export function isSupportedKdf(params: unknown): params is KdfParams {
   if (!params || typeof params !== 'object') return false;
   const value = params as Record<string, unknown>;
   return (
-    value.keyLength === 32 &&
-    value.algorithm === 2 &&
-    Number.isInteger(value.opsLimit) &&
-    Number.isInteger(value.memLimit) &&
-    (value.opsLimit as number) >= 1 &&
-    (value.opsLimit as number) <= MAX_OPS_LIMIT &&
-    (value.memLimit as number) >= 8192 &&
-    (value.memLimit as number) <= MAX_MEM_LIMIT
+    value.keyLength === KDF_V1.keyLength &&
+    value.opsLimit === KDF_V1.opsLimit &&
+    value.memLimit === KDF_V1.memLimit &&
+    value.algorithm === KDF_V1.algorithm
   );
 }
 
 export function deriveKey(passphrase: string, salt: Uint8Array, params: KdfParams): Uint8Array {
-  return sodium.crypto_pwhash(
-    params.keyLength,
-    passphrase,
-    salt,
-    params.opsLimit,
-    params.memLimit,
-    params.algorithm,
-  );
+  if (salt.length !== sodium.crypto_pwhash_SALTBYTES) {
+    throw new ReaderError('damaged', 'The key-stretching salt is the wrong length.');
+  }
+  try {
+    return sodium.crypto_pwhash(
+      params.keyLength,
+      passphrase,
+      salt,
+      params.opsLimit,
+      params.memLimit,
+      params.algorithm,
+    );
+  } catch (error) {
+    // The settings and the salt are checked before this, so a failure here is memory.
+    throw new ReaderError('out-of-memory', error instanceof Error ? error.message : String(error));
+  }
 }
 
 const PACKED_MAGIC = [0x59, 0x57, 0x47, 0x31];

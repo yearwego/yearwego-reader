@@ -6,6 +6,9 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 
 ### Added
 
+- Shows your journeys, each with why it matters and, when you set it aside, why. A journey with no milestone yet shows too.
+- Shows Your week: what stood out, and what feels hardest to start.
+- Other recordings lists any take not shown elsewhere, such as an earlier take of a milestone you said again. The download saves all of these, as audio and in words.
 - Backups from the app’s journeys build show each milestone’s journey, and Where you’re headed is the milestone the app was working on. The download names each milestone’s journey too, with the others still open marked Open.
 - Shows the photos you chose as covers in backups from the newest YearWeGo builds. Each milestone shows its own photo, or its journey’s, placed as you placed it in the app. The download saves each photo once, as a JPEG under `covers/`, and names it beside its milestone.
 - Each milestone shows its counts, such as books read or a mile time, with the total or the latest reading, where it started, and its goal, in all or for each week or month. The download lists every count and each number entered, with the day, whether it came from a check-in, and the note you wrote beside it.
@@ -21,6 +24,13 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 
 - The browser tab shows the YearWeGo Y mark, the same icon as yearwego.com, in place of a plain green ring.
 
+- The page asks your browser not to translate it.
+- Leaving the page closes your backup. Back or Forward returns to the first screen.
+- On a computer set to a different time zone from your phone, days and times follow the time zone your backup was made in. The page and the download say which time zone they use.
+- After Download everything, the page says your browser is saving the file, and to check your downloads when it finishes.
+- In `logbook.md`, characters such as `*`, `#`, `<`, and `[` in your words and names show as you wrote them instead of turning into formatting, and every line of an entry stays inside its quote.
+- The page’s policy also blocks WebRTC in browsers that support it, and the page no longer carries Vite’s module-preload helper.
+
 ### Removed
 
 - The step that asked for an earlier passphrase. Every backup the reader opens keeps the key to your words under the passphrase you typed, so when that key is missing or won’t open, the reader says the backup is damaged.
@@ -31,6 +41,23 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 - When the computer runs out of memory, the reader says so, instead of calling the backup damaged or the passphrase wrong.
 - `npm ci && npm run build` makes the published page byte for byte again, as the README promises. The last page was built beside another copy of the repository and named that copy’s packages in three comments, so its SHA-256 differed from a clean build. Every pull request now runs the same check.
 - Each answer shows the question it answered: after “I did it” in the app, How did you do it?, What are you glad you did?, What did you learn?, or How did it go?, and a journey’s why, its reason for being set aside, and the weekly look’s two questions.
+- A backup file that didn’t finish copying or downloading is called incomplete, with what to do next.
+- Choosing one of a backup’s two unzipped files, or dropping the folder that holds them, says to choose both.
+- When your browser can’t read the file, the reader says so, and Download everything stops instead of leaving recordings out.
+- When the computer runs out of memory during the passphrase step, or while the Logbook opens, the page says so and suggests closing other tabs.
+- A backup made by a newer YearWeGo whose tables this reader doesn’t know asks you to look for a newer copy of the reader.
+- Opening another backup while Download everything is working stops the download.
+- Where you’re headed shows the milestone you’re working on, and nothing when none is open. Other open milestones are marked Still open, and the download no longer calls a reached milestone replaced.
+- A milestone whose journey name can’t be read is shown under “Journey”, as the app does.
+- A recording with no words in it says “No words were heard.” instead of “Not transcribed.”
+- An answer after “I did it” is captioned by the question it answered, such as What you learned, as in the app.
+- A count with numbers that couldn’t be read says so, and no longer shows a total of 0 when none could.
+- Download everything saves every journey’s cover photo, including one no milestone shows.
+- In the download, a recording that was cut short says so, and a file that didn’t pass its check is named by the file you got.
+- Opening a backup keeps going while you use another tab.
+- Playing a recording pauses any other that is playing.
+- If your browser can’t play a recording, the page says so and points to Download everything.
+- Keyboard and screen-reader focus stays in place after an error, a recording that won’t play, and Open another backup. The Where you’re headed label is darker in the light theme.
 
 ## 2026-11-12
 
