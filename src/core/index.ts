@@ -1,6 +1,7 @@
 import { unsealArchive, type ArchiveFile, type ProgressCallback, type UnsealedArchive } from './archive';
 import { decryptRecordingFile, type AudioResult, type DecryptedAudio } from './audio';
-import { BackupDatabase, type SqlLoader } from './database';
+import { BackupDatabase, isNewerSchema, type SqlLoader } from './database';
+import { wipe } from './crypto';
 import { ReaderError } from './errors';
 import { clockFor, type Clock } from './clock';
 import { buildExport } from './export';
@@ -79,17 +80,25 @@ export async function unlockBackup(
   if (!databaseBytes) throw new ReaderError('damaged', 'The backup’s database can’t be read.');
   const db = await BackupDatabase.open(loadSql, databaseBytes);
 
-  await onProgress('unlocking-words');
-  let rootKey: Uint8Array;
+  let rootKey: Uint8Array | null = null;
+  let keys: KeyRing | null = null;
   try {
+    await onProgress('unlocking-words');
     rootKey = unlockRootKey(db, archive.passphrase, archive.manifest?.encryption?.crypto_key_backup_id ?? null);
+    await onProgress('reading-words');
+    keys = new KeyRing(db, rootKey);
+    const backup = await readBackup(archive, db, keys);
+    await onProgress('done');
+    return backup;
   } catch (error) {
+    keys?.wipe();
+    wipe(rootKey);
     db.close();
-    throw error;
+    throw isNewerSchema(error) ? new ReaderError('unsupported-version', String(error)) : error;
   }
+}
 
-  await onProgress('reading-words');
-  const keys = new KeyRing(db, rootKey);
+async function readBackup(archive: UnsealedArchive, db: BackupDatabase, keys: KeyRing): Promise<OpenedBackup> {
   const clock = clockFor(archive.manifest?.created_at ?? null);
   const builder = new LogbookBuilder(db, keys, archive.entries, await readPhotoFiles(archive.entries), clock.day);
   const aims = builder.aims();
@@ -121,7 +130,6 @@ export async function unlockBackup(
     device: archive.manifest?.device?.model ?? null,
   };
 
-  await onProgress('done');
   return {
     info,
     integrity: archive.integrity,

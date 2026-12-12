@@ -42,6 +42,11 @@ export class BackupDatabase {
   }
 }
 
+/** SQLite's own words for a table or column this reader doesn't know: a backup newer than the reader. */
+export function isNewerSchema(error: unknown): boolean {
+  return /no such (table|column)/i.test(error instanceof Error ? error.message : String(error));
+}
+
 export function asString(value: SqlValue | undefined): string | null {
   if (value === null || value === undefined) return null;
   return typeof value === 'string' ? value : String(value);

@@ -640,3 +640,32 @@ describe('when this computer runs out of memory', () => {
     );
   });
 });
+
+describe('a backup from a newer app', () => {
+  let archive: UnsealedArchive;
+
+  beforeAll(async () => {
+    await ready();
+    archive = await unsealArchive([fixture(GOLDEN_PHOTOS)], PASSPHRASE);
+  });
+
+  const unlockChanged = async (statement: string) => {
+    const changed = await withDatabase(GOLDEN_PHOTOS, archive, (run) => run(statement));
+    return unlockBackup(await unsealArchive([changed], PASSPHRASE), { loadSql });
+  };
+
+  it('asks for a newer reader when the database has a column it doesn’t know, and closes it', async () => {
+    const closing = vi.spyOn(BackupDatabase.prototype, 'close');
+    try {
+      await expectReaderError(unlockChanged('ALTER TABLE photos RENAME COLUMN focus_x TO fx'), 'unsupported-version');
+      expect(closing).toHaveBeenCalledTimes(1);
+      await expectReaderError(
+        unlockChanged('ALTER TABLE sessions RENAME COLUMN did_goal TO goal_done'),
+        'unsupported-version',
+      );
+      expect(closing).toHaveBeenCalledTimes(2);
+    } finally {
+      closing.mockRestore();
+    }
+  });
+});
