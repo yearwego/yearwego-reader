@@ -479,11 +479,11 @@ describe('a golden archive with cover photos (spec §8.3)', () => {
     opened.close();
   });
 
-  it('skips a photo file larger than a cover photo', async () => {
+  it.each(['size', 'compressedSize'] as const)('skips a photo file larger than a cover photo (%s)', async (field) => {
     const unsealed = await unsealArchive([fixture(GOLDEN_PHOTOS)], PASSPHRASE);
     const [path, entry] = [...unsealed.entries].find(([name]) => name.startsWith('photos/'))!;
     const largeRead = vi.spyOn(entry, 'read');
-    unsealed.entries.set(path, { ...entry, size: 17 * 1024 * 1024, read: largeRead });
+    unsealed.entries.set(path, { ...entry, [field]: 17 * 1024 * 1024, read: largeRead });
     const opened = await unlockBackup(unsealed, { loadSql });
     expect(largeRead).not.toHaveBeenCalled();
     const photos = opened.aims.map((aim) => aim.photo!);

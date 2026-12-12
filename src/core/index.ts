@@ -67,7 +67,7 @@ async function readPhotoFiles(db: BackupDatabase, entries: ZipEntries): Promise<
   const files = new Map<string, Uint8Array>();
   for (const path of paths) {
     const entry = entries.get(path);
-    if (!entry || entry.size > MAX_PHOTO_BYTES) continue;
+    if (!entry || Math.max(entry.size, entry.compressedSize) > MAX_PHOTO_BYTES) continue;
     const bytes = await readEntryOrNull(entry);
     if (bytes) files.set(path, bytes);
   }
