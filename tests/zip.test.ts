@@ -149,11 +149,20 @@ describe('reading a zip from a Blob', () => {
     }
   });
 
-  it('calls a zip that doesn’t hold together damaged, or not a backup, as asked', async () => {
+  it('calls a zip cut short damaged inside a backup, and incomplete as the chosen file', async () => {
     const zip = writeZip(files);
     const cut = blobOf(zip.slice(0, zip.length - 30));
     await expect(readZip(cut, 'damaged')).rejects.toMatchObject({ code: 'damaged' });
-    await expect(readZip(cut, 'not-a-backup')).rejects.toMatchObject({ code: 'not-a-backup' });
+    await expect(readZip(cut, 'not-a-backup')).rejects.toMatchObject({ code: 'incomplete' });
+  });
+
+  it('calls a zip whose directory doesn’t hold together damaged, or not a backup, as asked', async () => {
+    const zip = writeZip(files);
+    const view = new DataView(zip.buffer);
+    const directoryAt = view.getUint32(zip.length - 22 + 16, true);
+    view.setUint32(directoryAt, 0, true);
+    await expect(readZip(blobOf(zip), 'damaged')).rejects.toMatchObject({ code: 'damaged' });
+    await expect(readZip(blobOf(zip), 'not-a-backup')).rejects.toMatchObject({ code: 'not-a-backup' });
   });
 
   it('refuses an entry that runs past the end of the file', async () => {
@@ -202,5 +211,28 @@ describe('what a failure is called', () => {
     expect(asReaderError(known, 'damaged')).toBe(known);
     const bug = new TypeError('Cannot read properties of undefined');
     expect(asReaderError(bug, 'damaged')).toBe(bug);
+  });
+
+  /** A Blob whose every read fails with `error`, as a file on a drive that went away does. */
+  const refusing = (error: unknown) =>
+    ({
+      size: 1000,
+      slice: () => ({ arrayBuffer: () => Promise.reject(error) }),
+    }) as unknown as Blob;
+
+  it('names a read the browser refuses, never damage or not a backup', async () => {
+    for (const onFailure of ['damaged', 'not-a-backup'] as const) {
+      await expect(readZip(refusing(new DOMException('gone', 'NotReadableError')), onFailure)).rejects.toMatchObject({
+        code: 'unreadable-file',
+      });
+    }
+    const refused = new DOMException('gone', 'NotReadableError');
+    expect(asReaderError(refused, 'damaged')).toBe(refused);
+  });
+
+  it('says out of memory when a read runs out of it', async () => {
+    await expect(readZip(refusing(new RangeError('Array buffer allocation failed')), 'damaged')).rejects.toMatchObject({
+      code: 'out-of-memory',
+    });
   });
 });

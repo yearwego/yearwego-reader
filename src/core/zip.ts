@@ -22,8 +22,18 @@ export class ZipFormatError extends Error {
   }
 }
 
-/** fflate marks its own errors with a numeric `code`. */
+/** The zip stops before its end: a copy or download that didn't finish. */
+export class ZipIncompleteError extends ZipFormatError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ZipIncompleteError';
+  }
+}
+
+/** fflate marks its own errors with a numeric `code`. A DOMException has one too, and is the
+ *  browser's, not the zip's. */
 function isFlateError(error: unknown): boolean {
+  if (typeof DOMException !== 'undefined' && error instanceof DOMException) return false;
   return error instanceof Error && typeof (error as { code?: unknown }).code === 'number';
 }
 
@@ -36,6 +46,9 @@ export function isZipFailure(error: unknown): error is Error {
 export function asReaderError(error: unknown, onZipFailure: 'not-a-backup' | 'damaged'): unknown {
   if (error instanceof ReaderError) return error;
   if (isOutOfMemory(error)) return new ReaderError('out-of-memory');
+  if (error instanceof ZipIncompleteError && onZipFailure === 'not-a-backup') {
+    return new ReaderError('incomplete', error.message);
+  }
   if (isZipFailure(error)) return new ReaderError(onZipFailure, error.message);
   return error;
 }
@@ -63,8 +76,13 @@ const SIGNATURE = {
   zip64End: 0x06064b50,
 } as const;
 
-async function slice(blob: Blob, start: number, end: number): Promise<Uint8Array> {
-  return new Uint8Array(await blob.slice(start, end).arrayBuffer());
+/** Every read of a chosen file or the opened inner zip goes through here. */
+export async function slice(blob: Blob, start: number, end: number): Promise<Uint8Array> {
+  try {
+    return new Uint8Array(await blob.slice(start, end).arrayBuffer());
+  } catch (error) {
+    throw new ReaderError(isOutOfMemory(error) ? 'out-of-memory' : 'unreadable-file', String(error));
+  }
 }
 
 /** The whole Blob, a slice at a time. */
@@ -134,7 +152,7 @@ function findEnd(tail: Uint8Array): number {
       return at;
     }
   }
-  throw new ZipFormatError('This isn’t a complete zip file.');
+  throw new ZipIncompleteError('This isn’t a complete zip file.');
 }
 
 async function zip64End(blob: Blob, endOffset: number) {

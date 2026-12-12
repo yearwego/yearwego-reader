@@ -34,6 +34,9 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 - When the computer runs out of memory, the reader says so, instead of calling the backup damaged or the passphrase wrong.
 - `npm ci && npm run build` makes the published page byte for byte again, as the README promises. The last page was built beside another copy of the repository and named that copy’s packages in three comments, so its SHA-256 differed from a clean build. Every pull request now runs the same check.
 - Each answer shows the question it answered: after “I did it” in the app, How did you do it?, What are you glad you did?, What did you learn?, or How did it go?, and a journey’s why, its reason for being set aside, and the weekly look’s two questions.
+- A backup file that didn’t finish copying or downloading is called incomplete, with what to do next.
+- Choosing one of a backup’s two unzipped files, or dropping the folder that holds them, says to choose both.
+- When your browser can’t read the file, the reader says so, and Download everything stops instead of leaving recordings out.
 
 ## 2026-11-12
 

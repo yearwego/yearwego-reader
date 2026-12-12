@@ -1,6 +1,6 @@
 import { unzipSync, zipSync } from 'fflate';
 import sodium from 'libsodium-wrappers-sumo';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   countLine,
   coverPhotoPosition,
@@ -188,7 +188,55 @@ describe('the golden archive made by the app’s backup code', () => {
     const notBackup = asFile('photos.zip', zipSync({ 'a.txt': new TextEncoder().encode('hi') }));
     await expectReaderError(unsealArchive([notBackup], PASSPHRASE), 'not-a-backup');
     await expectReaderError(unsealArchive([asFile('x.zip', new Uint8Array([1, 2, 3]))], PASSPHRASE), 'not-a-backup');
-    await expectReaderError(unsealArchive([asFile('y.zip', new Uint8Array([0x50, 0x4b, 3, 4]))], PASSPHRASE), 'not-a-backup');
+    await expectReaderError(unsealArchive([asFile('y.zip', new Uint8Array([0x50, 0x4b, 3, 4]))], PASSPHRASE), 'incomplete');
+  });
+
+  it('says a file that didn’t finish copying is incomplete', async () => {
+    const bytes = fixtureBytes(GOLDEN);
+    for (const length of [bytes.length - 1, bytes.length - 100, Math.floor(bytes.length / 2)]) {
+      await expectReaderError(unsealArchive([asFile(GOLDEN, bytes.slice(0, length))], PASSPHRASE), 'incomplete');
+    }
+  });
+
+  it('asks for both files when given one', async () => {
+    const outer = unzipSync(fixtureBytes(GOLDEN));
+    const named = (suffix: string) => {
+      const name = Object.keys(outer).find((entry) => entry.endsWith(suffix))!;
+      return asFile(name, outer[name]!);
+    };
+    await expectReaderError(unsealArchive([named('.yearwego.data.encrypted')], PASSPHRASE), 'needs-both-files');
+    await expectReaderError(unsealArchive([named('.yearwego.header.json')], PASSPHRASE), 'needs-both-files');
+    const notes = asFile('notes.json', new TextEncoder().encode('{}'));
+    await expectReaderError(unsealArchive([notes], PASSPHRASE), 'not-a-backup');
+  });
+
+  it('says a loose sealed file cut short is incomplete', async () => {
+    const outer = unzipSync(fixtureBytes(GOLDEN));
+    const loose = Object.entries(outer).map(([name, bytes]) =>
+      asFile(name, name.endsWith('.yearwego.data.encrypted') ? bytes.slice(0, bytes.length - 30) : bytes),
+    );
+    await expectReaderError(unsealArchive(loose, PASSPHRASE), 'incomplete');
+  });
+
+  it('stops the open when the file can’t be read', async () => {
+    const refusing = {
+      size: fixtureBytes(GOLDEN).length,
+      slice: () => ({ arrayBuffer: () => Promise.reject(new DOMException('gone', 'NotReadableError')) }),
+    } as unknown as Blob;
+    await expectReaderError(unsealArchive([{ name: GOLDEN, blob: refusing }], PASSPHRASE), 'unreadable-file');
+  });
+
+  it('stops the download when a recording can’t be read', async () => {
+    const opened = await openBackup([fixture(GOLDEN)], PASSPHRASE, { loadSql });
+    const refused = vi
+      .spyOn(Blob.prototype, 'arrayBuffer')
+      .mockRejectedValue(new DOMException('gone', 'NotReadableError'));
+    try {
+      await expectReaderError(opened.exportAll(), 'unreadable-file');
+    } finally {
+      refused.mockRestore();
+      opened.close();
+    }
   });
 
   it('refuses a newer format without trying the passphrase', async () => {
@@ -446,14 +494,15 @@ describe('the inner zip sealed in chunks (spec §5.2)', () => {
     await expectReaderError(unsealArchive([withSealed(GOLDEN, sealed)], PASSPHRASE), 'damaged');
   });
 
-  it('refuses a stream cut short, chunks out of order, and bytes after the final chunk', async () => {
+  it('calls a stream cut short incomplete, and chunks out of order or bytes after the final chunk damaged', async () => {
     const sealed = sealInSmallChunks();
     const chunks = chunksOf(sealed);
     const [, second, third] = chunks;
     const last = chunks.at(-1)!;
+    for (const bytes of [sealed.slice(0, last.start), sealed.slice(0, last.end - 3)]) {
+      await expectReaderError(unsealArchive([withSealed(GOLDEN, bytes)], PASSPHRASE), 'incomplete');
+    }
     const broken = [
-      sealed.slice(0, last.start),
-      sealed.slice(0, last.end - 3),
       concat([
         sealed.slice(0, second!.start),
         sealed.slice(third!.start, third!.end),
@@ -479,7 +528,7 @@ describe('the inner zip sealed in chunks (spec §5.2)', () => {
     const onePiece = concat([Uint8Array.from([0x59, 0x57, 0x47, 0x31, 0x01]), nonce, ciphertext]);
     for (const passphrase of [PASSPHRASE, 'not-the-passphrase']) {
       const refused = unsealArchive([withSealed(GOLDEN, onePiece)], passphrase);
-      await expectReaderError(refused, 'not-a-backup');
+      await expectReaderError(refused, 'older-backup');
       await expect(refused).rejects.toMatchObject({ detail: expect.stringContaining('in one piece') });
     }
   });

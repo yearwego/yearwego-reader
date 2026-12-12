@@ -51,6 +51,8 @@ const PROBLEM_TEXT: Record<string, string> = {
   'entry-unlisted': 'A file isn’t on the list:',
 };
 
+const FOLDER_MESSAGE = 'That’s a folder. Open it and choose the two files inside, both at once.';
+
 const top = document.getElementById('top')!;
 const app = document.getElementById('app')!;
 const footer = document.getElementById('footer')!;
@@ -252,7 +254,7 @@ function renderStart() {
     h('span', { class: 'dropzone-icon' }, icon('upload')),
     h('span', { class: 'dropzone-text' }, 'Drop your backup here, or'),
     h('label', { class: 'button compact outline choose', for: 'backup-file' }, 'Choose file'),
-    h('span', { class: 'hint', id: 'backup-file-hint' }, 'It ends in ', h('span', { class: 'mono' }, '.yearwego.backup.zip'), '.'),
+    h('span', { class: 'hint', id: 'backup-file-hint' }, 'It ends in ', h('span', { class: 'mono' }, '.yearwego.backup.zip'), '.', ' If it was unzipped into two files, choose both.'),
   );
   const fileName = h('span', { class: 'file-name' });
   const fileRow = h(
@@ -297,6 +299,11 @@ function renderStart() {
       event.preventDefault();
       dropzone.classList.remove('dragging');
       if (!event.dataTransfer || event.dataTransfer.files.length === 0 || openButton.disabled) return;
+      const items = Array.from(event.dataTransfer.items);
+      if (items.some((item) => item.webkitGetAsEntry?.()?.isDirectory)) {
+        setError(error, FOLDER_MESSAGE);
+        return;
+      }
       fileInput.files = event.dataTransfer.files;
       showFiles();
       passphrase.input.focus();
@@ -713,8 +720,9 @@ function renderLogbook(backup: OpenedBackup) {
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
       status.textContent = `Saved yearwego-logbook-${stamp}.zip to your downloads.`;
-    } catch {
-      status.textContent = 'That file couldn’t be made. Close other tabs and try again.';
+    } catch (caught) {
+      status.textContent =
+        caught instanceof ReaderError ? caught.message : 'That file couldn’t be made. Close other tabs and try again.';
     } finally {
       downloadButton.disabled = false;
     }

@@ -16,6 +16,7 @@ import {
   findBySuffix,
   isZip,
   readZip,
+  slice,
   streamBlob,
   type ZipEntries,
   type ZipEntry,
@@ -72,7 +73,7 @@ async function readHeaderEntry(entry: ZipEntry): Promise<Uint8Array> {
 
 async function readHeaderFile(blob: Blob): Promise<Uint8Array> {
   if (blob.size > MAX_HEADER_BYTES) throw new ReaderError('not-a-backup', 'The header is too large.');
-  return new Uint8Array(await blob.arrayBuffer());
+  return slice(blob, 0, blob.size);
 }
 
 /** One zip, or its two files after something unzipped it. */
@@ -82,6 +83,7 @@ export async function locateArchiveParts(files: ArchiveFile[]): Promise<{
 }> {
   let headerBytes: Uint8Array | null = null;
   let sealed: SealedSource | null = null;
+  let looseParts = 0;
 
   for (const file of files) {
     if (await isZip(file.blob)) {
@@ -90,14 +92,20 @@ export async function locateArchiveParts(files: ArchiveFile[]): Promise<{
       if (!headerBytes && headerEntry) headerBytes = await readHeaderEntry(headerEntry);
       sealed ??= findBySuffix(entries, SEALED_SUFFIX);
     } else if (file.name.endsWith(HEADER_SUFFIX) || file.name.endsWith('.json')) {
-      headerBytes ??= await readHeaderFile(file.blob);
+      if (headerBytes) continue;
+      headerBytes = await readHeaderFile(file.blob);
+      if (file.name.endsWith(HEADER_SUFFIX)) looseParts += 1;
     } else if (file.name.endsWith(SEALED_SUFFIX) || file.name.endsWith('.encrypted')) {
+      if (sealed) continue;
       const blob = file.blob;
-      sealed ??= { stream: (onData) => streamBlob(blob, onData) };
+      sealed = { stream: (onData) => streamBlob(blob, onData) };
+      if (file.name.endsWith(SEALED_SUFFIX)) looseParts += 1;
     }
   }
 
-  if (!headerBytes || !sealed) throw new ReaderError('not-a-backup');
+  if (!headerBytes || !sealed) {
+    throw new ReaderError(looseParts === 1 ? 'needs-both-files' : 'not-a-backup');
+  }
   return { header: parseHeader(headerBytes), sealed };
 }
 

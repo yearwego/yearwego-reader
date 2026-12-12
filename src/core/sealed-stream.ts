@@ -115,8 +115,8 @@ export class SealedStreamOpener {
 
   /** Call once the last byte has arrived. */
   finish(): void {
-    if (!this.streamNonce) throw new ReaderError('damaged', 'The encrypted data is too short.');
-    if (!this.finished) throw new ReaderError('damaged', 'This backup ends before its final chunk.');
+    if (!this.streamNonce) throw new ReaderError('incomplete', 'The encrypted data is too short.');
+    if (!this.finished) throw new ReaderError('incomplete', 'This backup ends before its final chunk.');
   }
 
   /** False until the whole header has arrived. */
@@ -125,7 +125,7 @@ export class SealedStreamOpener {
       const magic = this.queue.peek(MAGIC_BYTES);
       if (startsWith(magic, ONE_PIECE_MAGIC)) {
         throw new ReaderError(
-          'not-a-backup',
+          'older-backup',
           'Sealed in one piece, as the app did up to 1.0.0 (20). This reader opens only backups sealed in chunks.',
         );
       }
