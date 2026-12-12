@@ -32,9 +32,9 @@ On a Mac or Linux: `shasum -a 256 yearwego-reader.html`. On Windows: `certutil -
 
 You don’t have to take our word for any of this. Everything the page does can be checked.
 
-- **Read the code.** `src/` is about 4,000 lines of TypeScript and 1,200 lines of CSS.
+- **Read the code.** `src/` is about 4,050 lines of TypeScript and 1,200 lines of CSS.
   - `src/core/` (about 2,950 lines) is the reader itself, with no DOM: open the archive, check the manifest, unlock the keys, read the database, decrypt words, audio, and cover photos, and build the export.
-  - `src/ui/` (about 1,050 lines) is the one page: the form, the opening steps, your Logbook, the players, the theme switch, and the download. `src/ui/icons.ts` holds the wordmark and the Lucide icons as SVG path data.
+  - `src/ui/` (about 1,100 lines) is the one page: the form, the opening steps, your Logbook, the players, the theme switch, and the download. `src/ui/icons.ts` holds the wordmark and the Lucide icons as SVG path data.
   - The built page carries this code unminified, with its names and layout, so what you read in `src/` is what you’ll find in the file.
 - **Rebuild it.** `npm ci && npm run build` makes a byte-for-byte identical `dist/yearwego-reader.html`, with the SHA-256 above.
 - **Check the live copy.** `curl -o page.html https://reader.yearwego.com/ && npm run verify -- page.html` compares it with this repository, offline:
