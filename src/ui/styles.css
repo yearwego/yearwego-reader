@@ -757,7 +757,7 @@ button:disabled {
   line-height: 18px;
   letter-spacing: 0.13em;
   text-transform: uppercase;
-  color: var(--accent);
+  color: var(--accent-link);
 }
 
 .aim-label .icon {

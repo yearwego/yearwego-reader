@@ -55,6 +55,7 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 - Opening a backup keeps going while you use another tab.
 - Playing a recording pauses any other that is playing.
 - If your browser can’t play a recording, the page says so and points to Download everything.
+- Keyboard and screen-reader focus stays in place after an error, a recording that won’t play, and Open another backup. The Where you’re headed label is darker in the light theme.
 
 ## 2026-11-12
 

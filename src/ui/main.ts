@@ -313,7 +313,7 @@ function renderStart() {
   }
 
   const eyebrow = h('span', { class: 'eyebrow' }, 'Open a backup');
-  const heading = h('h1', { class: 'display' }, 'Open your YearWeGo backup.');
+  const heading = h('h1', { class: 'display', tabindex: '-1' }, 'Open your YearWeGo backup.');
   const lede = h(
     'p',
     { class: 'lede' },
@@ -391,6 +391,8 @@ function renderStart() {
       if (caught instanceof ReaderError && caught.code === 'wrong-passphrase') {
         passphrase.input.setAttribute('aria-invalid', 'true');
         passphrase.input.focus();
+      } else {
+        fileInput.focus();
       }
     }
   });
@@ -488,11 +490,11 @@ function playerFor(backup: OpenedBackup, entry: Entry, label: string): HTMLEleme
     try {
       result = await backup.decryptAudio(entry);
     } catch (caught) {
-      container.replaceChildren(h('p', { class: 'meta' }, messageFor(caught)));
+      playerMessage(container, messageFor(caught));
       return;
     }
     if (!result.ok) {
-      container.replaceChildren(h('p', { class: 'meta' }, 'This recording is damaged and can’t be played.'));
+      playerMessage(container, 'This recording is damaged and can’t be played.');
       return;
     }
     if (result.audio.bytes.length === 0) {
@@ -805,7 +807,10 @@ function renderLogbook(backup: OpenedBackup) {
     }
   });
   const anotherButton = h('button', { type: 'button', class: 'button compact outline' }, 'Open another backup');
-  anotherButton.addEventListener('click', renderStart);
+  anotherButton.addEventListener('click', () => {
+    renderStart();
+    app.querySelector('h1')?.focus();
+  });
   renderTop(h('div', { class: 'topbar-actions' }, anotherButton, downloadButton));
 
   const current = backup.aims.find((aim) => aim.current);
