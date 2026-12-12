@@ -28,6 +28,8 @@ The SHA-256 of `dist/yearwego-reader.html` for this version is:
 
 On a Mac or Linux: `shasum -a 256 yearwego-reader.html`. On Windows: `certutil -hashfile yearwego-reader.html SHA256`.
 
+A copy saved from an earlier version has an earlier SHA-256. Every published one is in the history of `dist/yearwego-reader.html.sha256` on `main`, with its date: `git log -p --format='%cs %h' -- dist/yearwego-reader.html.sha256`.
+
 ## How to audit
 
 You don’t have to take our word for any of this. Everything the page does can be checked.
