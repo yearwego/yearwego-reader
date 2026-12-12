@@ -1,6 +1,6 @@
 import { unsealArchive, type ArchiveFile, type ProgressCallback, type UnsealedArchive } from './archive';
 import { decryptRecordingFile, type AudioResult, type DecryptedAudio } from './audio';
-import { BackupDatabase, isNewerSchema, type SqlLoader } from './database';
+import { asString, BackupDatabase, isNewerSchema, type SqlLoader } from './database';
 import { wipe } from './crypto';
 import { ReaderError } from './errors';
 import { clockFor, type Clock } from './clock';
@@ -53,11 +53,21 @@ export type OpenedBackup = {
   close: () => void;
 };
 
-/** Photos are few and small, and the Logbook shows them all, so they're read up front. */
-async function readPhotoFiles(entries: ZipEntries): Promise<Map<string, Uint8Array>> {
+/** The app saves cover photos as JPEGs at most 1,600 pixels on a side. */
+const MAX_PHOTO_BYTES = 16 * 1024 * 1024;
+
+/** Photos are few and small, and the Logbook shows them all, so the ones the database names are
+ *  read up front. */
+async function readPhotoFiles(db: BackupDatabase, entries: ZipEntries): Promise<Map<string, Uint8Array>> {
+  const paths = new Set<string>();
+  for (const row of db.all('SELECT src FROM photos')) {
+    const src = asString(row.src);
+    if (src) paths.add(`photos/${src.split('/').pop()}`);
+  }
   const files = new Map<string, Uint8Array>();
-  for (const [path, entry] of entries) {
-    if (!path.startsWith('photos/')) continue;
+  for (const path of paths) {
+    const entry = entries.get(path);
+    if (!entry || entry.size > MAX_PHOTO_BYTES) continue;
     const bytes = await readEntryOrNull(entry);
     if (bytes) files.set(path, bytes);
   }
@@ -100,7 +110,7 @@ export async function unlockBackup(
 
 async function readBackup(archive: UnsealedArchive, db: BackupDatabase, keys: KeyRing): Promise<OpenedBackup> {
   const clock = clockFor(archive.manifest?.created_at ?? null);
-  const builder = new LogbookBuilder(db, keys, archive.entries, await readPhotoFiles(archive.entries), clock.day);
+  const builder = new LogbookBuilder(db, keys, archive.entries, await readPhotoFiles(db, archive.entries), clock.day);
   const aims = builder.aims();
   const days = builder.days();
   const journeys = builder.journeys();

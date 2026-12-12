@@ -1,7 +1,9 @@
 import { deflateSync, unzipSync } from 'fflate';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { ReaderError } from '../src/core';
 import { locateArchiveParts } from '../src/core/archive';
+import { checksum, hash32, ready } from '../src/core/crypto';
+import { verifyManifest } from '../src/core/manifest';
 import { asReaderError, BlobBuilder, readEntryOrNull, readZip, ZipBuilder, ZipFormatError } from '../src/core/zip';
 import { concat } from './helpers';
 
@@ -221,6 +223,27 @@ describe('unzipping no further than a file’s recorded size', () => {
     );
     const opening = locateArchiveParts([{ name: 'b.yearwego.backup.zip', blob: blobOf(zip) }]);
     await expect(opening).rejects.toMatchObject({ code: 'not-a-backup', detail: 'The header is too large.' });
+  });
+});
+
+describe('checking the files a manifest lists', () => {
+  beforeAll(ready);
+
+  function withManifest(paths: string[], data: Uint8Array) {
+    const listing = paths.map((path) => ({ path, type: 'recording', size: data.length, checksum: checksum(data) }));
+    const unsigned = { entries: listing };
+    const manifest = { ...unsigned, manifest_hash: hash32(new TextEncoder().encode(JSON.stringify(unsigned))) };
+    return writeZip({ 'manifest.json': new TextEncoder().encode(JSON.stringify(manifest)), 'a.bin': data });
+  }
+
+  it('checks a file listed twice once', async () => {
+    const data = noise(1000);
+    const once = await verifyManifest(await readZip(blobOf(withManifest(['a.bin'], data)), 'damaged'));
+    const entries = await readZip(blobOf(withManifest(['a.bin', 'a.bin'], data)), 'damaged');
+    const read = vi.spyOn(entries.get('a.bin')!, 'read');
+    const twice = await verifyManifest(entries);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(twice.integrity).toEqual(once.integrity);
   });
 });
 

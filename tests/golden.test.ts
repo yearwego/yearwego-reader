@@ -466,6 +466,32 @@ describe('a golden archive with cover photos (spec §8.3)', () => {
     opened.close();
   });
 
+  it('reads only the photos the backup names', async () => {
+    const extraPath = 'photos/extra.jpg.encrypted';
+    const withExtra = await resealWith(GOLDEN_PHOTOS, archive, (inner) => {
+      inner[extraPath] = new Uint8Array(64);
+    });
+    const unsealed = await unsealArchive([withExtra], PASSPHRASE);
+    const extraRead = vi.spyOn(unsealed.entries.get(extraPath)!, 'read');
+    const opened = await unlockBackup(unsealed, { loadSql });
+    expect(extraRead).not.toHaveBeenCalled();
+    expect(opened.aims.every((aim) => aim.photo?.jpeg)).toBe(true);
+    opened.close();
+  });
+
+  it('skips a photo file larger than a cover photo', async () => {
+    const unsealed = await unsealArchive([fixture(GOLDEN_PHOTOS)], PASSPHRASE);
+    const [path, entry] = [...unsealed.entries].find(([name]) => name.startsWith('photos/'))!;
+    const largeRead = vi.spyOn(entry, 'read');
+    unsealed.entries.set(path, { ...entry, size: 17 * 1024 * 1024, read: largeRead });
+    const opened = await unlockBackup(unsealed, { loadSql });
+    expect(largeRead).not.toHaveBeenCalled();
+    const photos = opened.aims.map((aim) => aim.photo!);
+    expect(photos.filter((photo) => photo.jpeg === null).length).toBeGreaterThan(0);
+    expect(photos.filter((photo) => photo.jpeg !== null).length).toBeGreaterThan(0);
+    opened.close();
+  });
+
   it('keeps the focus point as near the middle as the photo’s edges allow', () => {
     const photo = { ...backup.aims[1]!.photo!, width: 4000, height: 1000 };
     expect(coverPhotoPosition({ ...photo, focusX: 0.5 }, 16 / 9)).toEqual({ x: 50, y: 50 });
