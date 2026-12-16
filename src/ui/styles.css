@@ -757,7 +757,7 @@ button:disabled {
   line-height: 18px;
   letter-spacing: 0.13em;
   text-transform: uppercase;
-  color: var(--accent);
+  color: var(--accent-link);
 }
 
 .aim-label .icon {
@@ -812,6 +812,10 @@ button:disabled {
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--dim);
+}
+
+.week .day-label {
+  padding-left: 0;
 }
 
 .rail-row {
@@ -887,6 +891,14 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.extra {
+  margin-bottom: 12px;
+}
+
+.entry-card > .caption:not(:first-child) {
+  margin-top: 8px;
 }
 
 .caption {

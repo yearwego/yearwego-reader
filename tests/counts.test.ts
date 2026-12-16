@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import vectors from '../spec/vectors.json';
-import { countLine, readCounts } from '../src/core/counts';
+import { countLine, readCounts, type Count } from '../src/core/counts';
 import { ready } from '../src/core/crypto';
 import type { BackupDatabase } from '../src/core/database';
 import type { KeyRing } from '../src/core/keys';
@@ -83,5 +83,34 @@ describe('a goal for each week or month (spec §10.6)', () => {
     expect(countWith({}, { ...goal, goal_period: null }).goalEach).toBeNull();
     expect(countLine(countWith({}, goal))).toBe('Mile time · 10m so far · goal 8m');
     expect(countWith({}, { ...goal, aggregation: 'latest', goal_period: 'month' }).goalEach).toBeNull();
+  });
+});
+
+describe('a count that didn’t all open', () => {
+  const books: Count = {
+    name: 'Books',
+    kind: 'add',
+    format: 'number',
+    unit: null,
+    unitLabel: null,
+    goal: null,
+    goalEach: null,
+    baseline: null,
+    baselineDay: null,
+    entries: [{ day: '2026-12-09', value: 3, fromCheckIn: false, note: null }],
+    total: 3,
+    start: null,
+    unreadable: false,
+  };
+
+  it('says when some of a count couldn’t be read', () => {
+    expect(countLine(books)).toBe('Books · 3 so far');
+    expect(countLine({ ...books, unreadable: true })).toBe('Books · 3 so far · some of it couldn’t be read');
+  });
+
+  it('shows no total when nothing of a count opened', () => {
+    const none = { ...books, name: null, entries: [], total: null, unreadable: true };
+    expect(countLine(none)).toBe('A count that couldn’t be read · some of it couldn’t be read');
+    expect(countLine({ ...none, kind: 'check' })).toBe('A count that couldn’t be read · some of it couldn’t be read');
   });
 });

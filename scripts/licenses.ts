@@ -29,6 +29,12 @@ function readPackageJson(directory: string): PackageJson {
   return JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) as PackageJson;
 }
 
+function byCodeUnit(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
 function noticeRank(file: string): number | undefined {
   return NOTICE_FILES.find(([pattern]) => pattern.test(file))?.[1];
 }
@@ -37,7 +43,7 @@ function noticeRank(file: string): number | undefined {
 function noticeText(directory: string, name: string): string {
   const files = readdirSync(directory)
     .filter((file) => noticeRank(file) !== undefined)
-    .sort((a, b) => noticeRank(a)! - noticeRank(b)! || a.localeCompare(b));
+    .sort((a, b) => noticeRank(a)! - noticeRank(b)! || byCodeUnit(a, b));
   if (!files.some((file) => noticeRank(file) === 0)) {
     throw new Error(`${name} has no LICENSE file in ${directory}, so its notice can't be bundled.`);
   }
@@ -80,7 +86,7 @@ export function licenseNotices(): LicenseNotice[] {
       license: reader.license ?? 'see license text',
       text: noticeText(ROOT, reader.name),
     },
-    ...[...dependencies.values()].sort((a, b) => a.packageName.localeCompare(b.packageName)),
+    ...[...dependencies.values()].sort((a, b) => byCodeUnit(a.packageName, b.packageName)),
   ];
 }
 

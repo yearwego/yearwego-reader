@@ -13,6 +13,7 @@ import {
   splitPacked,
   unpadText,
 } from '../src/core/crypto';
+import { ReaderError } from '../src/core/errors';
 import { SealedStreamOpener } from '../src/core/sealed-stream';
 import { vectors } from './helpers';
 
@@ -96,13 +97,69 @@ describe('known-answer vectors from the app (spec/vectors.json)', () => {
     expect(checksum(dek!)).toBe(row.checksum_hex);
   });
 
-  it('opens a count’s sealed name, value, note, and goal, and removes the padding', () => {
+  it('refuses every stream the spec marks to be refused, whole or in slices', () => {
+    const refusals = v.archive_refusals as { name: string; sealed_hex: string }[];
+    expect(refusals.map((refusal) => refusal.name)).toEqual([
+      'chunks_reordered',
+      'final_chunk_missing',
+      'data_after_final',
+      'final_flag_cleared',
+      'unknown_version',
+      'ciphertext_flipped',
+    ]);
+    for (const refusal of refusals) {
+      const sealed = bytes(refusal.sealed_hex);
+      for (const sliceBytes of [1, 7, sealed.length]) {
+        const opener = new SealedStreamOpener(
+          () => bytes(v.archive.key_hex),
+          { formatVersion: v.backup_format_version, saltBase64: v.archive.salt_base64 },
+          () => {},
+        );
+        const openWhole = () => {
+          for (let at = 0; at < sealed.length; at += sliceBytes) opener.push(sealed.slice(at, at + sliceBytes));
+          opener.finish();
+        };
+        expect(openWhole, `${refusal.name} in slices of ${sliceBytes}`).toThrow(ReaderError);
+      }
+    }
+  });
+
+  it('opens every sealed count value, and removes the padding', () => {
     const count = v.count;
     expect(aad.measureName(count.measure_id)).toBe(count.name.aad);
+    expect(aad.measureUnitLabel(count.measure_id)).toBe(count.unit_label.aad);
     expect(aad.measureEntryValue(count.measure_entry_id)).toBe(count.value.aad);
-    expect(aad.measureEntryNote(count.measure_entry_id)).toBe(count.note.aad);
+    for (const field of ['note', 'long_note', 'empty_note'] as const) {
+      expect(aad.measureEntryNote(count.measure_entry_id)).toBe(count[field].aad);
+    }
     expect(aad.milestoneMeasureTarget(count.milestone_measure_id)).toBe(count.target_total.aad);
-    for (const field of ['name', 'value', 'note', 'target_total'] as const) {
+    expect(aad.milestoneMeasureBaseline(count.milestone_measure_id)).toBe(count.baseline.aad);
+    // The reader shows no routine steps or past goals, so these open with the AAD the vector carries.
+    const routineAndPastGoals = [
+      'routine_step_target',
+      'routine_step_goal_target',
+      'routine_step_goal_name',
+      'milestone_measure_goal_target',
+    ] as const;
+    const fields = [
+      'name',
+      'unit_label',
+      'value',
+      'note',
+      'long_note',
+      'empty_note',
+      'target_total',
+      'baseline',
+      ...routineAndPastGoals,
+    ] as const;
+    expect([...fields].sort()).toEqual(
+      Object.keys(count)
+        .filter((field) => typeof count[field] === 'object')
+        .sort(),
+    );
+    expect(bytes(count.long_note.padded_hex).length).toBe(96);
+    expect(bytes(count.empty_note.padded_hex).length).toBe(32);
+    for (const field of fields) {
       const vector = count[field];
       const sealed = unpack(vector);
       const openCount = (aadText: string) => open(bytes(count.dek_hex), sealed.nonce, sealed.ciphertext, aadText);

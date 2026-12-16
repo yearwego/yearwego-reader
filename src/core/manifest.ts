@@ -74,6 +74,7 @@ export async function verifyManifest(entries: ZipEntries): Promise<{
 
   const listed = new Set<string>();
   for (const entry of manifest.entries) {
+    if (listed.has(entry.path)) continue;
     listed.add(entry.path);
     const file = entries.get(entry.path);
     if (!file) {

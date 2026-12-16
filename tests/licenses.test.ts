@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { licenseNotices, packageNameOf } from '../scripts/licenses.ts';
 import { CONTENT_SECURITY_POLICY } from '../vite.config.ts';
 
@@ -34,6 +34,20 @@ describe('license notices', () => {
       expect(built, notice.title).toContain(`${notice.title} ${notice.version} (${notice.license})\n\n${notice.text}`);
     }
     expect(built).toContain(`<meta http-equiv="Content-Security-Policy" content="${CONTENT_SECURITY_POLICY}" />`);
+  });
+
+  it('orders the notices without the machine’s language setting', () => {
+    const localeCompare = vi.spyOn(String.prototype, 'localeCompare').mockImplementation(() => {
+      throw new Error('locale used');
+    });
+    try {
+      const names = licenseNotices().map((notice) => notice.packageName);
+      expect(names).toEqual(notices.map((notice) => notice.packageName));
+      const dependencies = names.slice(1);
+      expect(dependencies).toEqual([...dependencies].sort());
+    } finally {
+      localeCompare.mockRestore();
+    }
   });
 
   it('name the package a bundled module came from', () => {

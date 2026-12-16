@@ -1,21 +1,22 @@
 import {
+  answerLabel,
   CHECK_IN_QUESTION,
   countLine,
   coverPhotoPosition,
-  localDate,
-  longDate,
   outcomeWords,
   ReaderError,
-  timeOfDay,
   unlockBackup,
   unsealArchive,
+  zoneSentence,
   type Aim,
   type ArchiveFile,
   type AudioResult,
   type Day,
   type Entry,
+  type Journey,
   type OpenedBackup,
   type ProgressStep,
+  type Week,
 } from '../core';
 import licenses from 'virtual:licenses';
 import { h, nextPaint } from './dom';
@@ -51,11 +52,15 @@ const PROBLEM_TEXT: Record<string, string> = {
   'entry-unlisted': 'A file isn’t on the list:',
 };
 
+const FOLDER_MESSAGE = 'That’s a folder. Open it and choose the two files inside, both at once.';
+
 const top = document.getElementById('top')!;
 const app = document.getElementById('app')!;
 const footer = document.getElementById('footer')!;
 const blobUrls: string[] = [];
+const photoUrls = new Map<string, string>();
 let opened: OpenedBackup | null = null;
+let visit = 0;
 let stopPlayback: (() => void) | null = null;
 
 function isProbablyPhone(): boolean {
@@ -73,18 +78,18 @@ function clearBlobUrls() {
   stopPlayback?.();
   stopPlayback = null;
   for (const url of blobUrls.splice(0)) URL.revokeObjectURL(url);
+  photoUrls.clear();
+}
+
+function releaseBlobUrl(url: string) {
+  URL.revokeObjectURL(url);
+  const index = blobUrls.indexOf(url);
+  if (index !== -1) blobUrls.splice(index, 1);
 }
 
 /** Each file is read a slice at a time as it opens, never loaded whole. */
 function readFiles(list: FileList): ArchiveFile[] {
   return [...list].map((file) => ({ name: file.name, blob: file }));
-}
-
-function shortDate(ms: number): string {
-  const date = new Date(ms);
-  const options: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
-  if (date.getFullYear() !== new Date().getFullYear()) options.year = 'numeric';
-  return date.toLocaleDateString('en-US', options);
 }
 
 function clock(seconds: number): string {
@@ -226,6 +231,7 @@ function passphraseField(id: string, labelText: string, hintText: string) {
 }
 
 function renderStart() {
+  visit += 1;
   clearBlobUrls();
   opened?.close();
   opened = null;
@@ -250,7 +256,7 @@ function renderStart() {
     h('span', { class: 'dropzone-icon' }, icon('upload')),
     h('span', { class: 'dropzone-text' }, 'Drop your backup here, or'),
     h('label', { class: 'button compact outline choose', for: 'backup-file' }, 'Choose file'),
-    h('span', { class: 'hint', id: 'backup-file-hint' }, 'It ends in ', h('span', { class: 'mono' }, '.yearwego.backup.zip'), '.'),
+    h('span', { class: 'hint', id: 'backup-file-hint' }, 'It ends in ', h('span', { class: 'mono' }, '.yearwego.backup.zip'), '.', ' If it was unzipped into two files, choose both.'),
   );
   const fileName = h('span', { class: 'file-name' });
   const fileRow = h(
@@ -295,6 +301,11 @@ function renderStart() {
       event.preventDefault();
       dropzone.classList.remove('dragging');
       if (!event.dataTransfer || event.dataTransfer.files.length === 0 || openButton.disabled) return;
+      const items = Array.from(event.dataTransfer.items);
+      if (items.some((item) => item.webkitGetAsEntry?.()?.isDirectory)) {
+        setError(error, FOLDER_MESSAGE);
+        return;
+      }
       fileInput.files = event.dataTransfer.files;
       showFiles();
       passphrase.input.focus();
@@ -302,7 +313,7 @@ function renderStart() {
   }
 
   const eyebrow = h('span', { class: 'eyebrow' }, 'Open a backup');
-  const heading = h('h1', { class: 'display' }, 'Open your YearWeGo backup.');
+  const heading = h('h1', { class: 'display', tabindex: '-1' }, 'Open your YearWeGo backup.');
   const lede = h(
     'p',
     { class: 'lede' },
@@ -359,12 +370,21 @@ function renderStart() {
     panel.append(progress.view);
     showOpening();
 
+    const mine = visit;
     try {
       const files = readFiles(fileInput.files);
       const archive = await unsealArchive(files, passphrase.input.value, progress.onProgress);
-      opened = await unlockBackup(archive, { loadSql: loadSqlInBrowser, onProgress: progress.onProgress });
-      renderLogbook(opened);
+      if (mine !== visit) return;
+      const backup = await unlockBackup(archive, { loadSql: loadSqlInBrowser, onProgress: progress.onProgress });
+      if (mine !== visit) {
+        backup.close();
+        return;
+      }
+      passphrase.input.value = '';
+      opened = backup;
+      renderLogbook(backup);
     } catch (caught) {
+      if (mine !== visit) return;
       progress.view.remove();
       form.hidden = false;
       showForm();
@@ -372,6 +392,8 @@ function renderStart() {
       if (caught instanceof ReaderError && caught.code === 'wrong-passphrase') {
         passphrase.input.setAttribute('aria-invalid', 'true');
         passphrase.input.focus();
+      } else {
+        fileInput.focus();
       }
     }
   });
@@ -431,6 +453,15 @@ function openingView(names: string): Progress {
   return { view, onProgress };
 }
 
+/** Replaces a player with a sentence, and moves focus to it when focus was in the player or nowhere. */
+function playerMessage(container: HTMLElement, text: string) {
+  const active = document.activeElement;
+  const hadFocus = !active || active === document.body || container.contains(active);
+  const message = h('p', { class: 'meta', role: 'status', tabindex: '-1' }, text);
+  container.replaceChildren(message);
+  if (hadFocus) message.focus();
+}
+
 /** A play button with the recording's length; it decrypts and opens a player only when pressed. */
 function playerFor(backup: OpenedBackup, entry: Entry, label: string): HTMLElement | null {
   if (!entry.audioPath) return null;
@@ -460,11 +491,15 @@ function playerFor(backup: OpenedBackup, entry: Entry, label: string): HTMLEleme
     try {
       result = await backup.decryptAudio(entry);
     } catch (caught) {
-      container.replaceChildren(h('p', { class: 'meta' }, messageFor(caught)));
+      playerMessage(container, messageFor(caught));
       return;
     }
     if (!result.ok) {
-      container.replaceChildren(h('p', { class: 'meta' }, 'This recording is damaged and can’t be played.'));
+      playerMessage(container, 'This recording is damaged and can’t be played.');
+      return;
+    }
+    if (result.audio.bytes.length === 0) {
+      playerMessage(container, 'This recording was cut short before any sound was saved.');
       return;
     }
     stopPlayback?.();
@@ -497,11 +532,29 @@ function playerFor(backup: OpenedBackup, entry: Entry, label: string): HTMLEleme
       toggle.setAttribute('aria-label', `${playing ? 'Pause' : 'Play'} ${label}`);
     };
 
+    const stop = () => {
+      audio.pause();
+      if (stopPlayback === stop) stopPlayback = null;
+    };
+
     audio.addEventListener('timeupdate', paint);
     audio.addEventListener('loadedmetadata', paint);
-    audio.addEventListener('play', () => showPlaying(true));
+    audio.addEventListener('play', () => {
+      if (stopPlayback && stopPlayback !== stop) stopPlayback();
+      stopPlayback = stop;
+      showPlaying(true);
+    });
     audio.addEventListener('pause', () => showPlaying(false));
     audio.addEventListener('ended', () => showPlaying(false));
+    audio.addEventListener('error', () => {
+      if (!audio.isConnected) return;
+      stop();
+      releaseBlobUrl(url);
+      playerMessage(
+        container,
+        'This browser can’t play this recording. Download everything saves it as a file you can play in another app.',
+      );
+    });
     toggle.addEventListener('click', () => {
       if (audio.paused) void audio.play().catch(() => {});
       else audio.pause();
@@ -511,12 +564,9 @@ function playerFor(backup: OpenedBackup, entry: Entry, label: string): HTMLEleme
       paint();
     });
 
-    const stop = () => {
-      audio.pause();
-      if (stopPlayback === stop) stopPlayback = null;
-    };
     close.addEventListener('click', () => {
       stop();
+      releaseBlobUrl(url);
       showChip().focus();
     });
     stopPlayback = stop;
@@ -536,6 +586,7 @@ function playerFor(backup: OpenedBackup, entry: Entry, label: string): HTMLEleme
 function wordsFor(entry: Entry, className = 'words'): HTMLElement {
   if (entry.text) return h('p', { class: className }, entry.text);
   if (entry.textProblem === 'unreadable') return h('p', { class: 'missing' }, 'These words couldn’t be read.');
+  if (entry.textProblem === 'no-words') return h('p', { class: 'missing' }, 'No words were heard.');
   return h('p', { class: 'missing' }, 'Not transcribed. Play the recording to hear it.');
 }
 
@@ -548,8 +599,12 @@ function coverPhotoFor(aim: Aim): HTMLElement | null {
   if (!photo) return null;
   const whose = photo.of === 'journey' ? 'The journey’s cover photo' : 'Cover photo';
   if (!photo.jpeg) return h('p', { class: 'missing' }, `${whose} couldn’t be opened.`);
-  const url = URL.createObjectURL(new Blob([photo.jpeg as BlobPart], { type: 'image/jpeg' }));
-  blobUrls.push(url);
+  let url = photoUrls.get(photo.id);
+  if (!url) {
+    url = URL.createObjectURL(new Blob([photo.jpeg as BlobPart], { type: 'image/jpeg' }));
+    blobUrls.push(url);
+    photoUrls.set(photo.id, url);
+  }
   const { x, y } = coverPhotoPosition(photo, COVER_ASPECT);
   return h('img', { class: 'cover-photo', src: url, alt: whose, style: `object-position: ${x}% ${y}%` });
 }
@@ -564,10 +619,11 @@ function countsFor(aim: Aim): HTMLElement | null {
   );
 }
 
-function currentAimCard(backup: OpenedBackup, aim: Aim | undefined): HTMLElement {
+function currentAimCard(backup: OpenedBackup, aim: Aim | undefined, anySaved: boolean): HTMLElement {
   const label = h('h2', { class: 'aim-label', id: 'aim-label' }, icon('navigation'), 'Where you’re headed');
   if (!aim) {
-    return h('article', { class: 'aim-card', 'aria-labelledby': 'aim-label' }, label, h('p', { class: 'missing' }, 'Nothing saved here.'));
+    const empty = anySaved ? 'No milestone is open.' : 'Nothing saved here.';
+    return h('article', { class: 'aim-card', 'aria-labelledby': 'aim-label' }, label, h('p', { class: 'missing' }, empty));
   }
   return h(
     'article',
@@ -576,34 +632,31 @@ function currentAimCard(backup: OpenedBackup, aim: Aim | undefined): HTMLElement
     coverPhotoFor(aim),
     aim.journeyName ? h('p', { class: 'caption' }, aim.journeyName) : null,
     wordsFor(aim.entry),
-    playerFor(backup, aim.entry, `where you’re headed, set ${longDate(aim.createdAt)}`),
+    playerFor(backup, aim.entry, `where you’re headed, set ${backup.clock.longDate(aim.createdAt)}`),
     countsFor(aim),
   );
 }
 
+/** Why a milestone that isn’t the current one is still unreached; null once it is reached or closed. */
+function openStatus(aim: Aim): string | null {
+  if (aim.reachedAt !== null || aim.closedAt !== null) return null;
+  return aim.setAside ? 'Journey set aside' : 'Still open';
+}
+
 function earlierAimCard(backup: OpenedBackup, aim: Aim): HTMLElement {
+  const status = openStatus(aim);
+  const kind = status ? 'Open milestone' : 'Where you were headed';
   return h(
     'article',
     { class: 'entry-card' },
     coverPhotoFor(aim),
-    h(
-      'p',
-      { class: 'caption' },
-      aim.journeyName
-        ? `${aim.journeyName} · ${shortDate(aim.createdAt)}`
-        : `Where you were headed · ${shortDate(aim.createdAt)}`,
-    ),
+    h('p', { class: 'caption' }, `${aim.journeyName ?? kind} · ${backup.clock.shortDate(aim.createdAt)}`),
     wordsFor(aim.entry),
-    playerFor(backup, aim.entry, `where you were headed, set ${longDate(aim.createdAt)}`),
+    playerFor(backup, aim.entry, `${kind.toLowerCase()}, set ${backup.clock.longDate(aim.createdAt)}`),
     countsFor(aim),
-    aim.reachedAt ? h('p', { class: 'reached' }, `Reached ${shortDate(aim.reachedAt)}`) : null,
+    aim.reachedAt ? h('p', { class: 'reached' }, `Reached ${backup.clock.shortDate(aim.reachedAt)}`) : null,
+    status ? h('p', { class: 'open-line' }, status) : null,
   );
-}
-
-function followUpCaption(entry: Entry): string {
-  if (entry.recordingType === 'celebration') return 'What you’re proud of';
-  if (entry.recordingType === 'fail_reason') return 'What got in the way';
-  return (entry.question ?? 'Answer').replace(/\?$/, '');
 }
 
 function railRow(node: HTMLElement, card: HTMLElement, links: { prev: boolean; next: boolean }): HTMLElement {
@@ -616,7 +669,7 @@ function railRow(node: HTMLElement, card: HTMLElement, links: { prev: boolean; n
 }
 
 function dayCard(backup: OpenedBackup, day: Day): HTMLElement {
-  const date = longDate(day.createdAt);
+  const date = backup.clock.longDate(day.createdAt);
   const answered = day.outcome === 'did-it' || day.outcome === 'didnt';
   const rows: HTMLElement[] = [];
 
@@ -628,7 +681,7 @@ function dayCard(backup: OpenedBackup, day: Day): HTMLElement {
         h(
           'div',
           { class: 'entry-card' },
-          h('p', { class: 'caption' }, `Intention · ${timeOfDay(day.intention.createdAt)}`),
+          h('p', { class: 'caption' }, `Intention · ${backup.clock.timeOfDay(day.intention.createdAt)}`),
           wordsFor(day.intention),
           playerFor(backup, day.intention, `intention, ${date}`),
           openLine,
@@ -641,7 +694,7 @@ function dayCard(backup: OpenedBackup, day: Day): HTMLElement {
   if (answered) {
     const outcome = h('span', { class: 'visually-hidden' }, `${CHECK_IN_QUESTION} ${outcomeWords(day.outcome)}. `);
     const caption = day.answer
-      ? h('p', { class: 'caption' }, outcome, `${followUpCaption(day.answer)} · ${timeOfDay(day.answer.createdAt)}`)
+      ? h('p', { class: 'caption' }, outcome, `${answerLabel(day.answer)} · ${backup.clock.timeOfDay(day.answer.createdAt)}`)
       : h('p', { class: 'caption' }, outcome, outcomeWords(day.outcome));
     rows.push(
       railRow(
@@ -659,6 +712,48 @@ function dayCard(backup: OpenedBackup, day: Day): HTMLElement {
   }
 
   return h('article', { class: 'day', 'aria-label': date }, h('h3', { class: 'day-label' }, date), h('div', {}, ...rows));
+}
+
+/** A take's caption, words, and player. The spoken label names the kind and the date, never the person's words. */
+function takeRows(backup: OpenedBackup, entry: Entry | null, label: string): (HTMLElement | null)[] {
+  if (!entry) return [];
+  const spoken = `${label.charAt(0).toLowerCase()}${label.slice(1)}, ${backup.clock.longDate(entry.createdAt)}`;
+  return [
+    h('p', { class: 'caption' }, `${label} · ${backup.clock.shortDate(entry.createdAt)}`),
+    wordsFor(entry),
+    playerFor(backup, entry, spoken),
+  ];
+}
+
+function journeyCard(backup: OpenedBackup, journey: Journey): HTMLElement {
+  return h(
+    'article',
+    { class: 'entry-card' },
+    h('p', { class: 'caption' }, journey.name ?? 'Journey'),
+    journey.setAsideAt === null ? null : h('p', { class: 'meta' }, `Set aside ${backup.clock.shortDate(journey.setAsideAt)}`),
+    ...takeRows(backup, journey.why, 'Why it matters'),
+    ...takeRows(backup, journey.setAsideReason, 'Why you set it aside'),
+  );
+}
+
+function weekCard(backup: OpenedBackup, week: Week): HTMLElement {
+  const date = backup.clock.longDate(week.createdAt);
+  return h(
+    'article',
+    { class: 'day week', 'aria-label': date },
+    h('h3', { class: 'day-label' }, date),
+    h(
+      'div',
+      { class: 'entry-card' },
+      ...takeRows(backup, week.stoodOut, 'What stood out this week'),
+      ...takeRows(backup, week.hardest, 'What feels hardest to start'),
+    ),
+  );
+}
+
+function extraCard(backup: OpenedBackup, entry: Entry): HTMLElement {
+  const label = (entry.question ?? 'Extra take').replace(/\?$/, '');
+  return h('article', { class: 'entry-card extra' }, ...takeRows(backup, entry, label));
 }
 
 function problemsNotice(backup: OpenedBackup): HTMLElement | null {
@@ -687,46 +782,55 @@ function renderLogbook(backup: OpenedBackup) {
   footerText.textContent = 'Everything here stays on this computer. Close this page when you’re done.';
   const status = h('p', { class: 'status', role: 'status', 'aria-live': 'polite' });
 
+  const made = backup.info.createdAt ? Date.parse(backup.info.createdAt) : Number.NaN;
   const downloadButton = h('button', { type: 'button', class: 'button compact' }, icon('download'), 'Download everything');
   downloadButton.addEventListener('click', async () => {
     downloadButton.disabled = true;
     status.textContent = 'Putting your recordings and words into one file…';
     await nextPaint();
     try {
-      const url = URL.createObjectURL(await backup.exportAll());
-      const stamp = backup.info.createdAt ? localDate(Date.parse(backup.info.createdAt)) : localDate(Date.now());
+      const file = await backup.exportAll();
+      if (opened !== backup) return;
+      const url = URL.createObjectURL(file);
+      const stamp = backup.clock.day(Number.isNaN(made) ? Date.now() : made);
       const link = h('a', { href: url, download: `yearwego-logbook-${stamp}.zip` });
       document.body.append(link);
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      status.textContent = `Saved yearwego-logbook-${stamp}.zip to your downloads.`;
-    } catch {
-      status.textContent = 'That file couldn’t be made. Close other tabs and try again.';
+      status.textContent = `Your browser is saving yearwego-logbook-${stamp}.zip. Check your downloads when it finishes.`;
+    } catch (caught) {
+      if (opened !== backup) return;
+      status.textContent =
+        caught instanceof ReaderError ? caught.message : 'That file couldn’t be made. Close other tabs and try again.';
     } finally {
       downloadButton.disabled = false;
     }
   });
   const anotherButton = h('button', { type: 'button', class: 'button compact outline' }, 'Open another backup');
-  anotherButton.addEventListener('click', renderStart);
+  anotherButton.addEventListener('click', () => {
+    renderStart();
+    app.querySelector('h1')?.focus();
+  });
   renderTop(h('div', { class: 'topbar-actions' }, anotherButton, downloadButton));
 
-  const made = backup.info.createdAt ? Date.parse(backup.info.createdAt) : Number.NaN;
-  const [current, ...earlier] = backup.aims;
+  const current = backup.aims.find((aim) => aim.current);
+  const earlier = backup.aims.filter((aim) => aim !== current);
   const heading = h('h1', { class: 'display', tabindex: '-1' }, 'Your Logbook');
 
   const head = h(
     'section',
     { class: 'logbook-head' },
-    Number.isNaN(made) ? null : h('p', { class: 'eyebrow' }, `Backup made ${longDate(made)}`),
+    Number.isNaN(made) ? null : h('p', { class: 'eyebrow' }, `Backup made ${backup.clock.longDate(made)}`),
     heading,
     h(
       'p',
       { class: 'lede' },
-      backup.aims.some((aim) => aim.photo?.jpeg)
+      [...backup.aims, ...backup.journeys].some((owner) => owner.photo?.jpeg)
         ? 'Download everything saves one zip file with every recording as an .aac audio file, each cover photo as a .jpg image, every day in words (logbook.md), and the same in JSON (logbook.json).'
         : 'Download everything saves one zip file with every recording as an .aac audio file, every day in words (logbook.md), and the same in JSON (logbook.json).',
     ),
+    h('p', { class: 'meta' }, zoneSentence(backup.clock)),
     status,
     problemsNotice(backup),
   );
@@ -734,9 +838,11 @@ function renderLogbook(backup: OpenedBackup) {
   const aims = h(
     'aside',
     { class: 'aims' },
-    currentAimCard(backup, current),
+    currentAimCard(backup, current, backup.aims.length > 0),
     earlier.length > 0 ? h('h2', { class: 'earlier-label' }, 'Earlier') : null,
     ...earlier.map((aim) => earlierAimCard(backup, aim)),
+    backup.journeys.length > 0 ? h('h2', { class: 'earlier-label' }, 'Journeys') : null,
+    ...backup.journeys.map((journey) => journeyCard(backup, journey)),
   );
   const days = h(
     'section',
@@ -744,6 +850,10 @@ function renderLogbook(backup: OpenedBackup) {
     h('h2', { class: 'section-title', id: 'days-title' }, 'Days'),
     backup.days.length === 0 ? h('p', { class: 'meta' }, 'No days in this backup.') : null,
     ...backup.days.map((day) => dayCard(backup, day)),
+    backup.weeks.length > 0 ? h('h2', { class: 'section-title' }, 'Your weeks') : null,
+    ...backup.weeks.map((week) => weekCard(backup, week)),
+    backup.extras.length > 0 ? h('h2', { class: 'section-title' }, 'Other recordings') : null,
+    ...backup.extras.map((entry) => extraCard(backup, entry)),
   );
 
   app.replaceChildren(head, h('div', { class: 'columns' }, aims, days));
@@ -752,3 +862,9 @@ function renderLogbook(backup: OpenedBackup) {
 
 renderFooter();
 renderStart();
+
+// A page the browser keeps for Back or Forward comes back at the first screen, with nothing open.
+window.addEventListener('pagehide', renderStart);
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) renderStart();
+});

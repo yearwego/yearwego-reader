@@ -1,9 +1,13 @@
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { verifyPage } from '../scripts/verify-page.ts';
 import { embeddedWasm, findWasmBase64, wasmMarkdown } from '../scripts/wasm.ts';
 
 const built = readFileSync('dist/yearwego-reader.html');
+
+const inCheckout = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' }).stdout?.trim() === 'true';
 
 function statuses(page: Buffer, rebuild = false) {
   return Object.fromEntries(verifyPage(page, { rebuild }).checks.map((check) => [check.name, check.status]));
@@ -46,7 +50,47 @@ describe('verify', () => {
     });
   });
 
+  it('holds only the network calls the README lists', () => {
+    const text = built.toString('utf8');
+    const count = (name: string) => text.split(name).length - 1;
+    expect(count('fetch(')).toBe(2);
+    expect(count('XMLHttpRequest')).toBe(2);
+    for (const name of [
+      'RTCPeerConnection',
+      'WebSocket',
+      'sendBeacon',
+      'EventSource',
+      'dns-prefetch',
+      'preconnect',
+      'importScripts',
+      'new Worker',
+      'modulepreload-polyfill',
+    ]) {
+      expect(count(name), name).toBe(0);
+    }
+  });
+
+  it('builds every element from text, never from markup', () => {
+    const text = built.toString('utf8');
+    for (const name of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'createContextualFragment', 'DOMParser', 'srcdoc', 'document.write']) {
+      expect(text.includes(name), name).toBe(false);
+    }
+  });
+
+  it('publishes the page’s SHA-256 in the README', () => {
+    const sha256 = createHash('sha256').update(built).digest('hex');
+    const published = /<!-- sha256 -->`([0-9a-f]{64})`<!-- \/sha256 -->/.exec(readFileSync('README.md', 'utf8'))?.[1];
+    const sidecar = readFileSync('dist/yearwego-reader.html.sha256', 'utf8').split(/\s+/)[0];
+    expect(published).toBe(sha256);
+    expect(sidecar).toBe(sha256);
+  });
+
   it('lists the same WebAssembly in the README', () => {
     expect(readFileSync('README.md', 'utf8')).toContain(wasmMarkdown(embeddedWasm()));
+  });
+
+  it.skipIf(!inCheckout)('keeps line endings as committed', () => {
+    const { stdout } = spawnSync('git', ['check-attr', 'text', '--', 'dist/yearwego-reader.html', 'index.html'], { encoding: 'utf8' });
+    expect(stdout.trim().split('\n')).toEqual(['dist/yearwego-reader.html: text: unset', 'index.html: text: unset']);
   });
 });

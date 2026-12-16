@@ -19,9 +19,17 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   return element;
 }
 
-/** Resolves after the browser has had a chance to paint. */
+/** Resolves after the browser has had a chance to paint, or after 100 ms, so a tab in the background keeps going. */
 export function nextPaint(): Promise<void> {
   return new Promise((resolve) => {
-    requestAnimationFrame(() => setTimeout(resolve, 0));
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(fallback);
+      resolve();
+    };
+    const fallback = setTimeout(finish, 100);
+    requestAnimationFrame(() => setTimeout(finish, 0));
   });
 }
