@@ -63,6 +63,8 @@ You don’t have to take our word for any of this. Everything the page does can 
 
   The one link is the YearWeGo wordmark at the top, to `https://yearwego.com/`. It is a plain link you click, written into the page, never built from your backup. It opens in a new tab, so your open backup stays where it is, and `rel="noreferrer"` with the page’s `no-referrer` policy keeps it from saying where you came from. `grep -n "href:" src/ui/main.ts` finds it, beside the `blob:` download link.
 
+- **What the page can’t see.** The page asks your browser not to translate it. That is a request, and a browser may not honour it when you ask for a translation yourself. If you translate the page, or text you have selected, by hand, most browsers send that text to their translation service (Firefox translates on your computer). An extension that reads pages, such as a translator or a grammar checker, can read this one, and so can a browser assistant that summarises the open page or reads it aloud. No page can detect or refuse these. To keep a backup to yourself, don’t translate the page, and open it in a private window: in most browsers extensions stay off there unless you have allowed them.
+
 ## The format
 
 `spec/v1.md` describes every layer of a backup: the zip, the header, the key stretching (Argon2id), the encryption (XChaCha20-Poly1305), the database tables, and the audio container. `spec/vectors.json` holds known-answer test vectors. Both are copies; the source of truth lives with the app and changes in the same change as the format. To check them against the app’s, run `YEARWEGO_APP_DIR=<path to the app> npx vitest run tests/spec-copy.test.ts`.
