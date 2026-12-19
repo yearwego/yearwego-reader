@@ -38,6 +38,9 @@ export const GOLDEN_COUNTS = 'golden-counts.yearwego.backup.zip';
 export const GOLDEN_PHOTOS = 'golden-photos.yearwego.backup.zip';
 /** From 2026-12-04: the photos archive, zipped as the Android app zips it (spec §5). */
 export const GOLDEN_ANDROID = 'golden-android.yearwego.backup.zip';
+/** From 2026-12-19: a daily routine with past goals and names, counts on several milestones and on
+ *  none, and what each milestone aims for (spec §10.3, §10.6, §10.7). */
+export const GOLDEN_ROUTINE = 'golden-routine.yearwego.backup.zip';
 
 const PASSPHRASE = 'test';
 

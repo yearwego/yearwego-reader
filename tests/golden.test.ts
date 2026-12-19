@@ -403,7 +403,7 @@ describe('a golden archive with counts (spec §10.6)', () => {
     const [current, earlier] = backup.aims;
     expect(earlier!.counts).toEqual([]);
     expect(current!.counts.map((count) => countLine(count))).toEqual([
-      'Miles run · 19.5 mi so far · goal 200 mi',
+      'Miles run · 19.5 mi so far · started at 12 mi · goal 200 mi',
       'Mile time · 10:18 latest · started 11:22 · goal 9:00',
     ]);
     const [miles, mileTime] = current!.counts;
@@ -420,8 +420,9 @@ describe('a golden archive with counts (spec §10.6)', () => {
     const files = await exported(backup);
     const markdownName = Object.keys(files).find((name) => name.endsWith('.md'))!;
     const markdown = new TextDecoder().decode(files[markdownName]);
-    expect(markdown).toContain('- Miles run · 19.5 mi so far · goal 200 mi');
-    expect(markdown).toContain('  - 2026-10-26: +3 mi, at your check-in');
+    expect(markdown).toContain('- Miles run · 19.5 mi so far · started at 12 mi · goal 200 mi');
+    expect(markdown).toContain('### Miles run\n\n7.5 mi in all.');
+    expect(markdown).toContain('\n- 2026-10-26: +3 mi, at your check-in');
     const jsonName = Object.keys(files).find((name) => name.endsWith('.json'))!;
     const json = JSON.parse(new TextDecoder().decode(files[jsonName]));
     expect(json.whereYoureHeaded[0].counts[1]).toMatchObject({

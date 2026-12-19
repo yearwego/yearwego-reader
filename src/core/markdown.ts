@@ -11,7 +11,7 @@ export function inlineText(text: string): string {
 export function blockLine(line: string): string {
   return inlineText(line)
     .replace(/^(\s*)([#+=-])/, '$1\\$2')
-    .replace(/^(\s*\d+)([.)])/, '$1\\$2');
+    .replace(/^(\s*\d+)([.)])(?=\s|$)/, '$1\\$2');
 }
 
 /** Each line of `text` as a quoted line, whichever line breaks it uses. */

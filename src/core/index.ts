@@ -6,8 +6,9 @@ import { ReaderError } from './errors';
 import { clockFor, type Clock } from './clock';
 import { buildExport } from './export';
 import { KeyRing, unlockRootKey } from './keys';
-import { everyEntry, LogbookBuilder, type Aim, type Day, type Entry, type Journey, type Week } from './logbook';
+import { everyEntry, LogbookBuilder, type Entry, type Logbook } from './logbook';
 import type { IntegrityReport } from './manifest';
+import { couldNotOpen, type Unopened } from './unopened';
 import { readEntryOrNull, type ZipEntries } from './zip';
 
 export { decryptChunkedRecording, decryptRecordingFile } from './audio';
@@ -17,13 +18,26 @@ export type { ArchiveFile, ProgressCallback, ProgressStep, UnsealedArchive } fro
 export type { SqlLoader } from './database';
 export { ReaderError } from './errors';
 export type { ReaderErrorCode } from './errors';
-export { clockFor, zoneSentence } from './clock';
+export { clockFor, longDay, shortDay, zoneSentence } from './clock';
 export type { Clock } from './clock';
-export { outcomeWords } from './export';
+export { byDate, HOLDS_MORE, outcomeWords } from './export';
+export type { DateGroup } from './export';
 export { everyEntry } from './logbook';
 export type { Aim, Day, Entry, Journey, Logbook, Outcome, Week } from './logbook';
-export { countLine, countValue } from './counts';
-export type { Count, CountEntry, CountFormat, CountKind } from './counts';
+export {
+  A_COUNT,
+  countLine,
+  countTotal,
+  countValue,
+  dailyGoal,
+  entryValue,
+  pastGoalLine,
+  routineLines,
+} from './count-words';
+export type { Count, CountEntry, CountFormat, CountKind, MilestoneCount, PastGoal } from './counts';
+export { A_STEP, dayStepValue, stepName } from './routine';
+export type { RoutineDay, RoutineDayStep, RoutineStep } from './routine';
+export type { Unopened } from './unopened';
 export { coverPhotoPosition } from './photos';
 export { answerLabel, CHECK_IN_QUESTION } from './prompts';
 export type { Photo } from './photos';
@@ -35,17 +49,17 @@ export type BackupInfo = {
   device: string | null;
 };
 
-export type OpenedBackup = {
+/** `extras` are finished recordings shown nowhere else: an earlier take of a milestone said again, an
+ *  extra take. */
+export type OpenedBackup = Logbook & {
   info: BackupInfo;
   integrity: IntegrityReport;
   /** Days and times as the phone had them. */
   clock: Clock;
-  aims: Aim[];
-  days: Day[];
-  journeys: Journey[];
-  weeks: Week[];
-  /** Finished recordings shown nowhere else: an earlier take of a milestone said again, an extra take. */
-  extras: Entry[];
+  /** Everything in it that didn't open. */
+  couldNotOpen: Unopened[];
+  /** It holds something from a newer app that this reader has no name for. */
+  holdsMore: boolean;
   /** Reads the recording from the backup only now, so nothing waits in memory unplayed. */
   decryptAudio: (entry: Entry) => Promise<AudioResult>;
   /** The zip to download, written a file at a time into a Blob. */
@@ -119,6 +133,9 @@ async function readBackup(
   const clock = clockFor(archive.manifest?.created_at ?? null);
   const builder = new LogbookBuilder(db, keys, archive.entries, await readPhotoFiles(db, archive.entries), clock.day);
   const aims = builder.aims();
+  const routine = builder.routine(aims);
+  const routineDays = builder.routineDays(routine);
+  const counts = builder.counts(routine);
   const days = builder.days();
   const journeys = builder.journeys();
   const weeks = builder.weeks();
@@ -126,6 +143,8 @@ async function readBackup(
     everyEntry({ aims, days, journeys, weeks, extras: [] }).map(({ entry }) => entry.recordingId),
   );
   const extras = builder.extras(listed);
+  const book: Logbook = { aims, routine, routineDays, counts, days, journeys, weeks, extras };
+  const holdsMore = db.holdsMore();
 
   const decryptAudio = async (entry: Entry): Promise<AudioResult> => {
     if (!entry.audioPath) return { ok: false, reason: 'not-ours' };
@@ -156,11 +175,9 @@ async function readBackup(
     info,
     integrity: archive.integrity,
     clock,
-    aims,
-    days,
-    journeys,
-    weeks,
-    extras,
+    ...book,
+    couldNotOpen: couldNotOpen(book),
+    holdsMore,
     decryptAudio,
     exportAll: async () => {
       stopIfClosed();
@@ -168,11 +185,8 @@ async function readBackup(
         backupCreatedAt: info.createdAt,
         appVersion: info.appVersion,
         clock,
-        aims,
-        days,
-        journeys,
-        weeks,
-        extras,
+        ...book,
+        holdsMore,
         problems: archive.integrity.problems,
         decryptAudio: async (entry): Promise<DecryptedAudio | null> => {
           stopIfClosed();

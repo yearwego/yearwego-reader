@@ -1,9 +1,10 @@
-import { readCounts, type Count } from './counts';
+import { listCounts, readCounts, readMilestoneCounts, type Count, type Counts, type MilestoneCount } from './counts';
 import { readPhotos, type Photo, type Photos } from './photos';
 import { aad, open, splitPacked, unpadText } from './crypto';
 import { asBytes, asNumber, asString, type BackupDatabase, type Row } from './database';
 import type { KeyRing } from './keys';
 import { questionFor } from './prompts';
+import { readRoutineDays, readRoutineSteps, type RoutineDay, type RoutineStep } from './routine';
 import type { ZipEntries } from './zip';
 
 export type EntryKind = 'intention' | 'answer' | 'aim' | 'why' | 'set-aside' | 'week' | 'extra';
@@ -34,6 +35,8 @@ export type Day = {
   createdAt: number;
   checkAt: number | null;
   outcome: Outcome;
+  /** The milestone it worked on; null before journeys. */
+  milestoneId: string | null;
   intention: Entry | null;
   answer: Entry | null;
 };
@@ -47,10 +50,14 @@ export type Aim = {
   current: boolean;
   /** Its journey is set aside. */
   setAside: boolean;
+  /** When it became Ongoing: something kept up, with no day to reach it by. */
+  ongoingAt: number | null;
+  /** The day to reach it by. */
+  aimFor: number | null;
   /** The journey it belongs to: `Journey` when its name doesn’t open, null when it is in none. */
   journeyName: string | null;
   /** Its counts (spec §10.6); empty when it has none. */
-  counts: Count[];
+  counts: MilestoneCount[];
   /** Its own photo, else its journey's (spec §8.3); null for a scene. */
   photo: Photo | null;
   entry: Entry;
@@ -70,14 +77,31 @@ export type Journey = {
 export type Week = {
   sessionId: string;
   createdAt: number;
+  /** The milestone picked for the week after. */
+  milestoneId: string | null;
   stoodOut: Entry | null;
   hardest: Entry | null;
 };
 
-export type Logbook = { aims: Aim[]; days: Day[]; journeys: Journey[]; weeks: Week[]; extras: Entry[] };
+export type Logbook = {
+  aims: Aim[];
+  /** The daily routine's steps, in order. */
+  routine: RoutineStep[];
+  /** Each day with a number for the routine, newest first. */
+  routineDays: RoutineDay[];
+  /** Every count with every number, the routine's first. */
+  counts: Count[];
+  days: Day[];
+  journeys: Journey[];
+  weeks: Week[];
+  extras: Entry[];
+};
+
+/** The parts of a Logbook that hold entries. */
+export type Entries = Pick<Logbook, 'aims' | 'days' | 'journeys' | 'weeks' | 'extras'>;
 
 /** Every entry, in the order the download names its files. */
-export function everyEntry(book: Logbook): { entry: Entry; dayMs: number }[] {
+export function everyEntry(book: Entries): { entry: Entry; dayMs: number }[] {
   const out: { entry: Entry; dayMs: number }[] = [];
   const add = (entry: Entry | null, dayMs: number) => {
     if (entry) out.push({ entry, dayMs });
@@ -121,6 +145,7 @@ export class LogbookBuilder {
   private readonly keys: KeyRing;
   private readonly entries: ZipEntries;
   private readonly dayOf: (ms: number) => string;
+  private readonly allCounts: Counts;
   readonly photos: Photos;
 
   constructor(
@@ -135,6 +160,7 @@ export class LogbookBuilder {
     this.keys = keys;
     this.entries = innerEntries;
     this.photos = readPhotos(db, keys, photoFiles);
+    this.allCounts = readCounts(db, keys);
   }
 
   private entryFrom(row: Row, kind: EntryKind): Entry {
@@ -189,7 +215,7 @@ export class LogbookBuilder {
   days(): Day[] {
     const rows = this.db.all(
       `SELECT s.id AS session_id, s.created_at AS session_created_at, s.status_id AS session_status,
-              s.check_at AS check_at, s.did_goal AS did_goal, ${ENTRY_COLUMNS}
+              s.check_at AS check_at, s.did_goal AS did_goal, s.milestone_id AS milestone_id, ${ENTRY_COLUMNS}
        FROM sessions s
        JOIN recordings r ON r.session_id = s.id AND r.status_id = 'done'
          AND r.recording_type_id IN ('goal', 'celebration', 'fail_reason')
@@ -208,6 +234,7 @@ export class LogbookBuilder {
           createdAt: asNumber(row.session_created_at) ?? 0,
           checkAt: asNumber(row.check_at),
           outcome: outcomeFor(asNumber(row.did_goal), asString(row.session_status)),
+          milestoneId: asString(row.milestone_id),
           intention: null,
           answer: null,
         };
@@ -263,7 +290,7 @@ export class LogbookBuilder {
   /** Your week: what stood out, and what feels hardest to start; the newest take of each. */
   weeks(): Week[] {
     const rows = this.db.all(
-      `SELECT s.id AS session_id, s.created_at AS session_created_at, ${ENTRY_COLUMNS}
+      `SELECT s.id AS session_id, s.created_at AS session_created_at, s.milestone_id AS milestone_id, ${ENTRY_COLUMNS}
        FROM sessions s
        JOIN recordings r ON r.session_id = s.id AND r.status_id = 'done'
          AND r.recording_type_id IN ('reflection', 'hardest_part')
@@ -279,6 +306,7 @@ export class LogbookBuilder {
         current = {
           sessionId,
           createdAt: asNumber(row.session_created_at) ?? 0,
+          milestoneId: asString(row.milestone_id),
           stoodOut: null,
           hardest: null,
         };
@@ -293,7 +321,19 @@ export class LogbookBuilder {
     return weeks;
   }
 
-  /** Every other finished recording with something to show, newest first. */
+  routine(aims: readonly Aim[]): RoutineStep[] {
+    return readRoutineSteps(this.db, this.allCounts, aims);
+  }
+
+  routineDays(steps: readonly RoutineStep[]): RoutineDay[] {
+    return readRoutineDays(this.db, steps, this.dayOf);
+  }
+
+  counts(steps: readonly RoutineStep[]): Count[] {
+    return listCounts(this.allCounts, steps.flatMap((step) => (step.kind === 'count' ? [step.count.id] : [])));
+  }
+
+  /** Every other finished recording, newest first. */
   extras(listed: ReadonlySet<string>): Entry[] {
     const rows = this.db.all(
       `SELECT ${ENTRY_COLUMNS}
@@ -306,7 +346,7 @@ export class LogbookBuilder {
     return rows
       .filter((row) => !listed.has(asString(row.recording_id) ?? ''))
       .map((row) => this.entryFrom(row, 'extra'))
-      .filter((entry) => entry.audioInBackup || entry.text !== null || entry.textProblem === 'unreadable');
+      .filter((entry) => !entry.typed || entry.text !== null || entry.textProblem === 'unreadable');
   }
 
   /** Text in the sealed column was never sealed and reads as it is (spec §8.2). Null when it won't open. */
@@ -326,8 +366,8 @@ export class LogbookBuilder {
 
   aims(): Aim[] {
     const rows = this.db.all(
-      `SELECT m.id AS milestone_id, m.created_at AS milestone_created_at, m.reached_at AS reached_at,
-              m.closed_at AS closed_at, m.focused_at AS focused_at,
+      // `m.*`: `ongoing_at` came on 2026-12-09, and a database from before it has no such column.
+      `SELECT m.*, m.id AS milestone_id, m.created_at AS milestone_created_at,
               j.id AS journey_id, j.crypto_key_id AS journey_key_id,
               j.encrypted_name AS encrypted_journey_name, j.set_aside_at AS set_aside_at,
               ${ENTRY_COLUMNS}
@@ -339,9 +379,9 @@ export class LogbookBuilder {
        LEFT JOIN transcripts t ON t.recording_id = r.id
        ORDER BY m.created_at DESC, m.id DESC`,
     );
-    const counts = readCounts(
+    const counts = readMilestoneCounts(
       this.db,
-      this.keys,
+      this.allCounts,
       rows.map((row) => ({
         id: asString(row.milestone_id) ?? '',
         createdAt: asNumber(row.milestone_created_at) ?? 0,
@@ -355,6 +395,8 @@ export class LogbookBuilder {
       createdAt: asNumber(row.milestone_created_at) ?? 0,
       reachedAt: asNumber(row.reached_at),
       closedAt: asNumber(row.closed_at),
+      ongoingAt: asNumber(row.ongoing_at),
+      aimFor: asNumber(row.target_date),
       journeyName: asString(row.journey_id) ? (this.journeyNameFrom(row) ?? 'Journey') : null,
       counts: counts.get(asString(row.milestone_id) ?? '') ?? [],
       photo:
