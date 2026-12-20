@@ -192,6 +192,10 @@ export const aad = {
     `v1|milestone_measure.target_total|${milestoneMeasureId}`,
   milestoneMeasureBaseline: (milestoneMeasureId: string) =>
     `v1|milestone_measure.baseline|${milestoneMeasureId}`,
+  milestoneMeasureGoal: (goalId: string) => `v1|milestone_measure_goal.target|${goalId}`,
+  routineStepTarget: (stepId: string) => `v1|routine_step.target|${stepId}`,
+  routineStepGoalTarget: (goalId: string) => `v1|routine_step_goal.target|${goalId}`,
+  routineStepGoalName: (goalId: string) => `v1|routine_step_goal.name|${goalId}`,
 };
 
 const INVISIBLE = /[\u200B-\u200D\u2060\uFEFF]/g;

@@ -1,21 +1,37 @@
 import {
+  A_COUNT,
   answerLabel,
+  byDate,
   CHECK_IN_QUESTION,
   countLine,
+  countTotal,
   coverPhotoPosition,
+  dailyGoal,
+  dayStepValue,
+  entryValue,
+  HOLDS_MORE,
+  longDay,
   outcomeWords,
+  pastGoalLine,
   ReaderError,
+  routineLines,
+  shortDay,
+  stepName,
   unlockBackup,
   unsealArchive,
   zoneSentence,
   type Aim,
   type ArchiveFile,
   type AudioResult,
+  type Count,
+  type DateGroup,
   type Day,
   type Entry,
   type Journey,
   type OpenedBackup,
   type ProgressStep,
+  type RoutineDay,
+  type RoutineStep,
   type Week,
 } from '../core';
 import licenses from 'virtual:licenses';
@@ -609,14 +625,24 @@ function coverPhotoFor(aim: Aim): HTMLElement | null {
   return h('img', { class: 'cover-photo', src: url, alt: whose, style: `object-position: ${x}% ${y}%` });
 }
 
-/** A milestone's counts, one line each. */
+/** A milestone's counts, one line each, and the goals each had before. */
 function countsFor(aim: Aim): HTMLElement | null {
   if (aim.counts.length === 0) return null;
   return h(
     'ul',
     { class: 'counts', 'aria-label': 'Counts' },
-    ...aim.counts.map((count) => h('li', {}, countLine(count))),
+    ...aim.counts.flatMap((count) => [
+      h('li', {}, countLine(count)),
+      ...[...count.pastGoals].reverse().map((past) => h('li', {}, pastGoalLine(count, past, (day) => shortDay(day)))),
+    ]),
   );
+}
+
+/** “Ongoing”, or the day a milestone aims for. */
+function aimsFor(backup: OpenedBackup, aim: Aim): HTMLElement | null {
+  if (aim.ongoingAt !== null) return h('p', { class: 'open-line' }, 'Ongoing');
+  if (aim.aimFor === null) return null;
+  return h('p', { class: 'open-line' }, `Aim for ${backup.clock.shortDate(aim.aimFor)}`);
 }
 
 function currentAimCard(backup: OpenedBackup, aim: Aim | undefined, anySaved: boolean): HTMLElement {
@@ -633,6 +659,7 @@ function currentAimCard(backup: OpenedBackup, aim: Aim | undefined, anySaved: bo
     aim.journeyName ? h('p', { class: 'caption' }, aim.journeyName) : null,
     wordsFor(aim.entry),
     playerFor(backup, aim.entry, `where you’re headed, set ${backup.clock.longDate(aim.createdAt)}`),
+    aimsFor(backup, aim),
     countsFor(aim),
   );
 }
@@ -640,12 +667,14 @@ function currentAimCard(backup: OpenedBackup, aim: Aim | undefined, anySaved: bo
 /** Why a milestone that isn’t the current one is still unreached; null once it is reached or closed. */
 function openStatus(aim: Aim): string | null {
   if (aim.reachedAt !== null || aim.closedAt !== null) return null;
-  return aim.setAside ? 'Journey set aside' : 'Still open';
+  if (aim.setAside) return 'Journey set aside';
+  return aim.ongoingAt === null ? 'Still open' : null;
 }
 
 function earlierAimCard(backup: OpenedBackup, aim: Aim): HTMLElement {
   const status = openStatus(aim);
-  const kind = status ? 'Open milestone' : 'Where you were headed';
+  const isOpen = aim.reachedAt === null && aim.closedAt === null;
+  const kind = isOpen ? 'Open milestone' : 'Where you were headed';
   return h(
     'article',
     { class: 'entry-card' },
@@ -654,6 +683,7 @@ function earlierAimCard(backup: OpenedBackup, aim: Aim): HTMLElement {
     wordsFor(aim.entry),
     playerFor(backup, aim.entry, `${kind.toLowerCase()}, set ${backup.clock.longDate(aim.createdAt)}`),
     countsFor(aim),
+    aimsFor(backup, aim),
     aim.reachedAt ? h('p', { class: 'reached' }, `Reached ${backup.clock.shortDate(aim.reachedAt)}`) : null,
     status ? h('p', { class: 'open-line' }, status) : null,
   );
@@ -668,8 +698,131 @@ function railRow(node: HTMLElement, card: HTMLElement, links: { prev: boolean; n
   return row;
 }
 
-function dayCard(backup: OpenedBackup, day: Day): HTMLElement {
+const capitalised = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+
+function stepRow(step: RoutineStep): HTMLElement {
+  const name = step.kind === 'count' ? (step.count.name ?? A_COUNT) : null;
+  if (step.kind === 'count') {
+    return h(
+      'li',
+      {},
+      h(
+        'div',
+        { class: 'step' },
+        h('span', { class: 'step-name' }, name),
+        h('span', { class: 'step-value' }, capitalised(dailyGoal(step.count, step))),
+      ),
+      ...[...step.count.routineGoals]
+        .reverse()
+        .map((past) => h('p', { class: 'was' }, pastGoalLine(step.count, past, (day) => shortDay(day)))),
+    );
+  }
+  const isMilestone = step.kind === 'milestone';
+  return h(
+    'li',
+    { class: 'step' },
+    h(
+      'span',
+      { class: isMilestone ? 'step-name step-milestone' : 'step-name' },
+      stepName({ step, name: isMilestone ? step.milestone.entry.text : null }),
+    ),
+    isMilestone ? h('span', { class: 'step-value' }, 'Milestone') : null,
+  );
+}
+
+/** The daily routine as it is now. */
+function routineCard(steps: RoutineStep[]): HTMLElement {
+  return h(
+    'article',
+    { class: 'entry-card', 'aria-labelledby': 'routine-label' },
+    h('ol', { class: 'routine' }, ...steps.map(stepRow)),
+  );
+}
+
+function numberRow(count: Count, entry: Count['entries'][number]): HTMLElement {
+  return h(
+    'li',
+    {},
+    h('span', { class: 'number-day' }, shortDay(entry.day)),
+    h('span', { class: 'number-value' }, entryValue(count, entry)),
+    h('span', { class: 'number-from' }, entry.fromCheckIn ? 'From your check-in' : 'Added by hand'),
+    entry.note ? h('span', { class: 'number-note' }, entry.note) : null,
+    entry.noteUnreadable ? h('span', { class: 'number-note' }, 'Its note couldn’t be read') : null,
+  );
+}
+
+/** A count's numbers, closed at first. The rows are made when it opens, so years of them don't slow the page. */
+function everyNumber(count: Count): HTMLElement | null {
+  if (count.entries.length === 0) return null;
+  const rows = h('ul', { class: 'numbers-list' });
+  const label = `Every number (${count.entries.length.toLocaleString('en-US')})`;
+  const details = h(
+    'details',
+    { class: 'numbers' },
+    h('summary', {}, label, h('span', { class: 'visually-hidden' }, ` in ${count.name ?? A_COUNT}`), icon('chevronDown')),
+    rows,
+  );
+  details.addEventListener(
+    'toggle',
+    () => rows.replaceChildren(...[...count.entries].reverse().map((entry) => numberRow(count, entry))),
+    { once: true },
+  );
+  return details;
+}
+
+function countCard(count: Count): HTMLElement {
+  return h(
+    'article',
+    { class: 'entry-card' },
+    h('h3', { class: 'caption' }, count.name ?? A_COUNT),
+    h('p', { class: 'count-total' }, countTotal(count)),
+    ...routineLines(count, (day) => shortDay(day)).map((line) => h('p', { class: 'was' }, line)),
+    everyNumber(count),
+  );
+}
+
+function routineDayRow(routine: RoutineDay): HTMLElement {
+  const steps = routine.steps.map((each) =>
+    h(
+      'li',
+      { class: 'step' },
+      h('span', { class: each.done ? 'mark done' : 'mark' }, each.done ? icon('check') : null),
+      h(
+        'span',
+        { class: each.step.kind === 'milestone' ? 'step-name step-milestone' : 'step-name' },
+        stepName(each),
+        h('span', { class: 'visually-hidden' }, each.done ? ', done' : ', not done'),
+      ),
+      h('span', { class: 'step-value' }, dayStepValue(each)),
+    ),
+  );
+  return railRow(
+    h('span', { class: 'node-ring' }),
+    h(
+      'div',
+      { class: 'entry-card' },
+      h('p', { class: 'caption' }, `Daily routine · ${routine.done} of ${routine.steps.length} done`),
+      h('ul', { class: 'routine routine-day' }, ...steps),
+    ),
+    { prev: false, next: false },
+  );
+}
+
+/** A date's routine, then what was said that day. */
+function dateCard(backup: OpenedBackup, { day, routine, days }: DateGroup): HTMLElement {
+  const date = longDay(day);
+  return h(
+    'article',
+    { class: 'day', 'aria-label': date },
+    h('h3', { class: 'day-label' }, date),
+    routine ? routineDayRow(routine) : null,
+    ...days.map((each) => h('div', {}, ...dayRows(backup, each))),
+  );
+}
+
+function dayRows(backup: OpenedBackup, day: Day): HTMLElement[] {
   const date = backup.clock.longDate(day.createdAt);
+  const journey = backup.aims.find((aim) => aim.id === day.milestoneId)?.journeyName;
   const answered = day.outcome === 'did-it' || day.outcome === 'didnt';
   const rows: HTMLElement[] = [];
 
@@ -681,7 +834,11 @@ function dayCard(backup: OpenedBackup, day: Day): HTMLElement {
         h(
           'div',
           { class: 'entry-card' },
-          h('p', { class: 'caption' }, `Intention · ${backup.clock.timeOfDay(day.intention.createdAt)}`),
+          h(
+            'p',
+            { class: 'caption' },
+            ['Intention', journey, backup.clock.timeOfDay(day.intention.createdAt)].filter(Boolean).join(' · '),
+          ),
           wordsFor(day.intention),
           playerFor(backup, day.intention, `intention, ${date}`),
           openLine,
@@ -711,7 +868,7 @@ function dayCard(backup: OpenedBackup, day: Day): HTMLElement {
     );
   }
 
-  return h('article', { class: 'day', 'aria-label': date }, h('h3', { class: 'day-label' }, date), h('div', {}, ...rows));
+  return rows;
 }
 
 /** A take's caption, words, and player. The spoken label names the kind and the date, never the person's words. */
@@ -757,23 +914,29 @@ function extraCard(backup: OpenedBackup, entry: Entry): HTMLElement {
 }
 
 function problemsNotice(backup: OpenedBackup): HTMLElement | null {
-  if (backup.integrity.ok) return null;
+  const { integrity, couldNotOpen, holdsMore } = backup;
+  if (integrity.ok && couldNotOpen.length === 0 && !holdsMore) return null;
+  const list = (lines: string[]) => h('ul', {}, ...lines.map((line) => h('li', {}, line)));
+  const checks = integrity.ok
+    ? []
+    : [
+        h('p', {}, 'Some of this backup didn’t pass its checks. Everything that could be opened is shown below.'),
+        list(
+          integrity.problems.map((problem) => `${PROBLEM_TEXT[problem.kind] ?? problem.kind} ${problem.path ?? ''}`.trim()),
+        ),
+      ];
+  const unopened =
+    couldNotOpen.length === 0
+      ? []
+      : [
+          h('p', {}, 'Some of this backup couldn’t be opened. Everything else is shown below.'),
+          list(couldNotOpen.map((each) => each.shown)),
+        ];
   return h(
     'div',
     { class: 'problems', role: 'note' },
     icon('warning'),
-    h(
-      'div',
-      {},
-      h('p', {}, 'Some of this backup didn’t pass its checks. Everything that could be opened is shown below.'),
-      h(
-        'ul',
-        {},
-        ...backup.integrity.problems.map((problem) =>
-          h('li', {}, `${PROBLEM_TEXT[problem.kind] ?? problem.kind} ${problem.path ?? ''}`.trim()),
-        ),
-      ),
-    ),
+    h('div', {}, ...checks, ...unopened, holdsMore ? h('p', {}, HOLDS_MORE) : null),
   );
 }
 
@@ -827,8 +990,8 @@ function renderLogbook(backup: OpenedBackup) {
       'p',
       { class: 'lede' },
       [...backup.aims, ...backup.journeys].some((owner) => owner.photo?.jpeg)
-        ? 'Download everything saves one zip file with every recording as an .aac audio file, each cover photo as a .jpg image, every day in words (logbook.md), and the same in JSON (logbook.json).'
-        : 'Download everything saves one zip file with every recording as an .aac audio file, every day in words (logbook.md), and the same in JSON (logbook.json).',
+        ? 'Download everything saves one zip file with every recording as an .aac audio file, each cover photo as a .jpg image, every day, count, and number in words (logbook.md), and the same in JSON (logbook.json).'
+        : 'Download everything saves one zip file with every recording as an .aac audio file, every day, count, and number in words (logbook.md), and the same in JSON (logbook.json).',
     ),
     h('p', { class: 'meta' }, zoneSentence(backup.clock)),
     status,
@@ -839,17 +1002,22 @@ function renderLogbook(backup: OpenedBackup) {
     'aside',
     { class: 'aims' },
     currentAimCard(backup, current, backup.aims.length > 0),
+    backup.routine.length > 0 ? h('h2', { class: 'earlier-label', id: 'routine-label' }, 'Daily routine') : null,
+    backup.routine.length > 0 ? routineCard(backup.routine) : null,
+    backup.counts.length > 0 ? h('h2', { class: 'earlier-label' }, 'Counts') : null,
+    ...backup.counts.map(countCard),
     earlier.length > 0 ? h('h2', { class: 'earlier-label' }, 'Earlier') : null,
     ...earlier.map((aim) => earlierAimCard(backup, aim)),
     backup.journeys.length > 0 ? h('h2', { class: 'earlier-label' }, 'Journeys') : null,
     ...backup.journeys.map((journey) => journeyCard(backup, journey)),
   );
+  const dates = byDate(backup);
   const days = h(
     'section',
     { 'aria-labelledby': 'days-title' },
     h('h2', { class: 'section-title', id: 'days-title' }, 'Days'),
-    backup.days.length === 0 ? h('p', { class: 'meta' }, 'No days in this backup.') : null,
-    ...backup.days.map((day) => dayCard(backup, day)),
+    dates.length === 0 ? h('p', { class: 'meta' }, 'No days in this backup.') : null,
+    ...dates.map((group) => dateCard(backup, group)),
     backup.weeks.length > 0 ? h('h2', { class: 'section-title' }, 'Your weeks') : null,
     ...backup.weeks.map((week) => weekCard(backup, week)),
     backup.extras.length > 0 ? h('h2', { class: 'section-title' }, 'Other recordings') : null,

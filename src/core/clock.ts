@@ -84,3 +84,47 @@ export function zoneSentence(clock: Clock): string {
   if (clock.fromBackup) return `Days and times are shown in the time zone this backup was made in (${clock.zone}).`;
   return `Days and times are shown in this computer’s time zone (${clock.zone}).`;
 }
+
+const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** A stored local day (`YYYY-MM-DD`) read as UTC, so no time zone moves it; null for anything else. */
+function dayAsUtc(day: string): Date | null {
+  const [, year, month, date] = DAY.exec(day) ?? [];
+  return year ? new Date(Date.UTC(Number(year), Number(month) - 1, Number(date))) : null;
+}
+
+/** “Dec 5”, with the year when it isn’t `now`’s. */
+export function shortDay(day: string, now = Date.now()): string {
+  const year = day.slice(0, 4) === String(new Date(now).getFullYear()) ? undefined : 'numeric';
+  return (
+    dayAsUtc(day)?.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year, timeZone: 'UTC' }) ?? day
+  );
+}
+
+/** “Dec 5, 2026”. */
+export function dayWithYear(day: string): string {
+  return (
+    dayAsUtc(day)?.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) ??
+    day
+  );
+}
+
+/** “Sunday, December 6, 2026”. */
+export function longDay(day: string): string {
+  return (
+    dayAsUtc(day)?.toLocaleDateString('en-US', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      timeZone: 'UTC',
+    }) ?? day
+  );
+}
+
+export function dayBefore(day: string): string {
+  const date = dayAsUtc(day);
+  if (!date) return day;
+  date.setUTCDate(date.getUTCDate() - 1);
+  return date.toISOString().slice(0, 10);
+}

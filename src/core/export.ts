@@ -1,30 +1,38 @@
-import { zoneSentence, type Clock } from "./clock";
-import { countLine, countValue } from "./counts";
 import type { DecryptedAudio } from "./audio";
+import { dayWithYear, longDay, zoneSentence, type Clock } from "./clock";
+import {
+  A_COUNT,
+  countLine,
+  countTotal,
+  dailyGoal,
+  entryValue,
+  pastGoalLine,
+  routineLines,
+} from "./count-words";
+import type { Count, CountShape, PastGoal } from "./counts";
 import {
   everyEntry,
   type Aim,
   type Day,
   type Entry,
   type Journey,
+  type Logbook,
   type Outcome,
-  type Week,
 } from "./logbook";
 import type { IntegrityProblem } from "./manifest";
-import { inlineText, quoteLines } from "./markdown";
+import { blockLine, inlineText, quoteLines } from "./markdown";
 import type { Photo } from "./photos";
 import { CHECK_IN_QUESTION } from "./prompts";
+import { dayStepValue, stepName, type RoutineDay, type RoutineStep } from "./routine";
+import { couldNotOpen, type Unopened } from "./unopened";
 import { ZipBuilder } from "./zip";
 
-export type ExportSource = {
+export type ExportSource = Logbook & {
   backupCreatedAt: string | null;
   appVersion: string | null;
   clock: Clock;
-  aims: Aim[];
-  days: Day[];
-  journeys: Journey[];
-  weeks: Week[];
-  extras: Entry[];
+  /** It holds something from a newer app that this reader has no name for. */
+  holdsMore: boolean;
   problems: IntegrityProblem[];
   decryptAudio: (entry: Entry) => Promise<DecryptedAudio | null>;
 };
@@ -185,6 +193,88 @@ function savedAsByPath(
   return saved;
 }
 
+function unopenedIn(source: ExportSource, written: Map<string, string>): Unopened[] {
+  const unopened = everyEntry(source).filter(
+    ({ entry }) => entry.audioPath !== null && !written.has(entry.recordingId),
+  );
+  return couldNotOpen(source, unopened.length);
+}
+
+export const HOLDS_MORE =
+  "This backup holds something this reader doesn’t know yet. Look for a newer copy of the reader.";
+
+const pastGoalsMarkdown = (shape: CountShape, past: PastGoal[], indent: string) =>
+  [...past]
+    .reverse()
+    .map((goal) => `${indent}- ${inlineText(pastGoalLine(shape, goal, dayWithYear))}`);
+
+function stepMarkdown(step: RoutineStep, index: number): string[] {
+  const start = `${index + 1}. `;
+  if (step.kind === "milestone")
+    return [`${start}Milestone: ${inlineText(stepName({ step, name: step.milestone.entry.text }))}`];
+  if (step.kind === "unknown") return [`${start}${stepName({ step, name: null })}`];
+  return [
+    `${start}${blockLine(`${step.count.name ?? A_COUNT}: ${dailyGoal(step.count, step)}`)}`,
+    ...pastGoalsMarkdown(step.count, step.count.routineGoals, "   "),
+  ];
+}
+
+function countMarkdown(count: Count): string[] {
+  const [inRoutine, ...before] = routineLines(count, dayWithYear);
+  const summary = [countTotal(count), inRoutine].filter((line) => line !== undefined);
+  return [
+    `### ${inlineText(count.name ?? A_COUNT)}`,
+    "",
+    blockLine(`${summary.join(". ")}.`),
+    "",
+    ...before.map((line) => `- ${inlineText(line)}`),
+    ...(before.length > 0 ? [""] : []),
+    ...[...count.entries].reverse().map((entry) => {
+      const how = entry.fromCheckIn ? "at your check-in" : "added by hand";
+      const note = entry.note ? `. ${entry.note.replace(/\s+/g, " ")}` : "";
+      const unopenedNote = entry.noteUnreadable ? ". Its note couldn’t be read" : "";
+      const value = entry.value === null ? "couldn’t be read" : entryValue(count, entry);
+      return `- ${inlineText(`${entry.day}: ${value}, ${how}${note}${unopenedNote}`)}`;
+    }),
+    ...(count.entries.length > 0 ? [""] : []),
+  ];
+}
+
+function routineDayMarkdown(day: RoutineDay): string[] {
+  return [
+    `**Daily routine** ${day.done} of ${day.steps.length} done`,
+    "",
+    ...day.steps.map((each) => {
+      const value = dayStepValue(each);
+      return `- [${each.done ? "x" : " "}] ${inlineText(stepName(each) + (value ? `: ${value}` : ""))}`;
+    }),
+    "",
+  ];
+}
+
+export type DateGroup = { day: string; routine: RoutineDay | null; days: Day[] };
+
+/** The routine’s days and the entries’, one group a date, newest first. */
+export function byDate({ days, routineDays, clock }: Pick<ExportSource, "days" | "routineDays" | "clock">): DateGroup[] {
+  const groups = new Map<string, DateGroup>(
+    routineDays.map((routine) => [routine.day, { day: routine.day, routine, days: [] }]),
+  );
+  for (const day of days) {
+    const date = clock.day(day.createdAt);
+    const group = groups.get(date) ?? { day: date, routine: null, days: [] };
+    group.days.push(day);
+    groups.set(date, group);
+  }
+  return [...groups.values()].sort((a, b) => b.day.localeCompare(a.day));
+}
+
+/** “Running · I want to run a half marathon”: what a day worked on. */
+function milestoneOf(source: ExportSource, milestoneId: string | null): string | null {
+  const aim = source.aims.find((each) => each.id === milestoneId);
+  if (!aim) return null;
+  return [aim.journeyName, aim.entry.text].filter(Boolean).join(" · ") || null;
+}
+
 function aimLabel(aim: Aim): string {
   if (aim.current) return "Now";
   if (aim.reachedAt !== null || aim.closedAt !== null) return "Earlier";
@@ -220,6 +310,8 @@ export function buildMarkdown(
     // Only archives from before 2026-11-20 close a milestone without reaching it (spec §10.3).
     if (aim.closedAt && aim.reachedAt === null)
       status.push(`replaced ${source.clock.longDate(aim.closedAt)}`);
+    if (aim.ongoingAt !== null) status.push("ongoing");
+    if (aim.aimFor !== null) status.push(`aim for ${source.clock.longDate(aim.aimFor)}`);
     const heading = [aimLabel(aim), aim.journeyName && inlineText(aim.journeyName)]
       .filter(Boolean)
       .join(" · ");
@@ -230,18 +322,19 @@ export function buildMarkdown(
     if (aim.counts.length > 0) {
       out.push("Counts:", "");
       for (const count of aim.counts) {
-        out.push(`- ${inlineText(countLine(count))}`);
-        for (const entry of [...count.entries].reverse()) {
-          const amount = countValue(count, entry.value);
-          const sign = count.kind === "add" && entry.value >= 0 ? "+" : "";
-          const source = entry.fromCheckIn ? "at your check-in" : "added by hand";
-          const note = entry.note ? `. ${inlineText(entry.note.replace(/\s+/g, " "))}` : "";
-          out.push(`  - ${inlineText(entry.day)}: ${sign}${amount}, ${source}${note}`);
-        }
+        out.push(`- ${blockLine(countLine(count))}`, ...pastGoalsMarkdown(count, count.pastGoals, "  "));
       }
       out.push("");
     }
   });
+
+  if (source.routine.length > 0) {
+    out.push("## Daily routine", "", ...source.routine.flatMap(stepMarkdown), "");
+  }
+
+  if (source.counts.length > 0) {
+    out.push("## Counts", "", ...source.counts.flatMap(countMarkdown));
+  }
 
   if (source.journeys.length > 0) {
     out.push("## Journeys", "");
@@ -258,14 +351,18 @@ export function buildMarkdown(
   }
 
   out.push("## Days", "");
-  if (source.days.length === 0) out.push("_No days in this backup._", "");
-  for (const day of source.days) {
-    out.push(`### ${source.clock.longDate(day.createdAt)}`, "");
-    if (day.intention) {
-      out.push(block(day.intention), "");
+  const groups = byDate(source);
+  if (groups.length === 0) out.push("_No days in this backup._", "");
+  for (const { day: date, routine, days } of groups) {
+    out.push(`### ${longDay(date)}`, "");
+    if (routine) out.push(...routineDayMarkdown(routine));
+    for (const day of days) {
+      const milestone = milestoneOf(source, day.milestoneId);
+      if (milestone) out.push(blockLine(milestone), "");
+      if (day.intention) out.push(block(day.intention), "");
+      out.push(`**${CHECK_IN_QUESTION}** ${outcomeWords(day.outcome)}`, "");
+      if (day.answer) out.push(block(day.answer), "");
     }
-    out.push(`**${CHECK_IN_QUESTION}** ${outcomeWords(day.outcome)}`, "");
-    if (day.answer) out.push(block(day.answer), "");
   }
 
   if (source.weeks.length > 0) {
@@ -288,6 +385,14 @@ export function buildMarkdown(
         "",
       );
     }
+  }
+
+  const unopened = unopenedIn(source, written);
+  if (unopened.length > 0 || source.holdsMore) {
+    out.push("## What couldn’t be opened", "");
+    out.push(...unopened.map((each) => `- ${inlineText(each.shown)}`));
+    if (unopened.length > 0) out.push("");
+    if (source.holdsMore) out.push(HOLDS_MORE, "");
   }
 
   if (source.problems.length > 0) {
@@ -321,6 +426,60 @@ function entryJson(
   };
 }
 
+function pastGoalJson(shape: CountShape, past: PastGoal) {
+  return {
+    from: past.from,
+    until: past.until,
+    name: past.name,
+    goal: past.goal,
+    goalEach: past.goalEach,
+    shown: pastGoalLine(shape, past, dayWithYear),
+    unreadable: past.goalUnreadable || past.nameUnreadable,
+  };
+}
+
+function stepJson(step: RoutineStep) {
+  if (step.kind === "count") {
+    return {
+      kind: "count",
+      count: step.count.id,
+      name: step.count.name,
+      goalEachDay: step.goal,
+      shown: dailyGoal(step.count, step),
+      pastGoals: step.count.routineGoals.map((past) => pastGoalJson(step.count, past)),
+      unreadable: step.goalUnreadable || step.count.name === null,
+    };
+  }
+  if (step.kind === "milestone") {
+    return { kind: "milestone", milestone: step.milestone.id, name: step.milestone.entry.text, unreadable: false };
+  }
+  return { kind: "unknown", name: null, unreadable: true };
+}
+
+function countJson(count: Count) {
+  return {
+    id: count.id,
+    name: count.name,
+    kind: count.kind === "add" ? "add-it" : "check-it",
+    format: count.format,
+    unit: count.unit,
+    unitWord: count.unitLabel,
+    total: count.total,
+    shown: countTotal(count),
+    inDailyRoutine: count.inRoutine,
+    pastGoals: count.routineGoals.map((past) => pastGoalJson(count, past)),
+    unreadable: count.name === null || count.unitUnreadable,
+    entries: count.entries.map((entry) => ({
+      day: entry.day,
+      value: entry.value,
+      shown: entryValue(count, entry),
+      atCheckIn: entry.fromCheckIn,
+      note: entry.note,
+      unreadable: entry.value === null || entry.noteUnreadable,
+    })),
+  };
+}
+
 export function buildJson(
   source: ExportSource,
   written: Map<string, string>,
@@ -333,13 +492,14 @@ export function buildJson(
   return `${JSON.stringify(
     {
       format: "yearwego-logbook",
-      version: 1,
+      version: 2,
       backup: {
         createdAt: source.backupCreatedAt,
         appVersion: source.appVersion,
         timeZone: source.clock.zone,
       },
       whereYoureHeaded: source.aims.map((aim) => ({
+        id: aim.id,
         current: aim.current,
         setAside: aim.setAside,
         journey: aim.journeyName,
@@ -347,6 +507,7 @@ export function buildJson(
           ? { of: aim.photo.of, file: written.get(aim.photo.id) ?? null }
           : null,
         counts: aim.counts.map((count) => ({
+          id: count.countId,
           name: count.name,
           kind: count.kind === "add" ? "add-it" : "check-it",
           format: count.format,
@@ -358,21 +519,35 @@ export function buildJson(
           startDay: count.baselineDay,
           total: count.total,
           shown: countLine(count),
+          from: count.from,
+          to: count.to,
+          pastGoals: count.pastGoals.map((past) => pastGoalJson(count, past)),
           unreadable: count.unreadable,
-          entries: count.entries.map((entry) => ({
-            day: entry.day,
-            value: entry.value,
-            shown: countValue(count, entry.value),
-            atCheckIn: entry.fromCheckIn,
-            note: entry.note,
-          })),
         })),
         setAt: iso(aim.createdAt),
+        ongoingAt: iso(aim.ongoingAt),
+        aimFor: aim.aimFor === null ? null : source.clock.day(aim.aimFor),
         reachedAt: iso(aim.reachedAt),
         closedAt: iso(aim.closedAt),
         replacedAt: aim.reachedAt === null ? iso(aim.closedAt) : null,
         entry: entryOf(aim.entry),
       })),
+      dailyRoutine: {
+        steps: source.routine.map(stepJson),
+        days: source.routineDays.map((day) => ({
+          date: day.day,
+          done: day.done,
+          steps: day.steps.map((each) => ({
+            name: each.name,
+            value: each.value,
+            goal: each.goal,
+            done: each.done,
+            shown: dayStepValue(each),
+            unreadable: each.unreadable || each.goalUnreadable,
+          })),
+        })),
+      },
+      counts: source.counts.map(countJson),
       journeys: source.journeys.map((journey) => ({
         name: journey.name,
         setAsideAt: iso(journey.setAsideAt),
@@ -388,6 +563,7 @@ export function buildJson(
         checkInDueAt: iso(day.checkAt),
         kind: "day",
         checkInQuestion: CHECK_IN_QUESTION,
+        milestone: day.milestoneId,
         outcome: day.outcome,
         intention: entryOf(day.intention),
         answer: entryOf(day.answer),
@@ -395,6 +571,7 @@ export function buildJson(
       weeks: source.weeks.map((week) => ({
         date: source.clock.day(week.createdAt),
         startedAt: iso(week.createdAt),
+        milestone: week.milestoneId,
         stoodOut: entryOf(week.stoodOut),
         hardestToStart: entryOf(week.hardest),
       })),
@@ -402,6 +579,8 @@ export function buildJson(
         ...entryOf(extra),
         recordingType: extra.recordingType,
       })),
+      couldNotOpen: unopenedIn(source, written),
+      holdsMore: source.holdsMore,
       problems: source.problems.map((problem) => ({
         ...problem,
         savedAs: problem.path ? (savedAs.get(problem.path) ?? null) : null,

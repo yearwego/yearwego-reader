@@ -6,6 +6,11 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 
 ### Added
 
+- Shows your daily routine: its steps, the goals and names they had, and each day you did it.
+- Counts lists every count with every number, its day, and its note.
+- Milestones you keep up say Ongoing, and others show the date you’re aiming for.
+- Each day names the journey it was for.
+- The page and the download list anything in the backup that couldn’t be opened, and say when a backup holds something from a newer app.
 - Shows your journeys, each with why it matters and, when you set it aside, why. A journey with no milestone yet shows too.
 - Shows Your week: what stood out, and what feels hardest to start.
 - Other recordings lists any take not shown elsewhere, such as an earlier take of a milestone you said again. The download saves all of these, as audio and in words.
@@ -15,6 +20,7 @@ Changes you can see in the YearWeGo Reader, newest first. Each released version 
 
 ### Changed
 
+- In the download, each count’s numbers are under Counts, and `logbook.json` is version 2.
 - Opens backups from the newest YearWeGo builds, which encrypt the backup a piece at a time and keep each encrypted value in one piece with what it needs to open.
 - Backups made with YearWeGo test builds up to 1.0.0 (20) no longer open. Make a new backup in the app.
 

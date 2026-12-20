@@ -5082,7 +5082,11 @@ var aad = {
 	measureEntryValue: (measureEntryId) => `v1|measure_entry.value|${measureEntryId}`,
 	measureEntryNote: (measureEntryId) => `v1|measure_entry.note|${measureEntryId}`,
 	milestoneMeasureTarget: (milestoneMeasureId) => `v1|milestone_measure.target_total|${milestoneMeasureId}`,
-	milestoneMeasureBaseline: (milestoneMeasureId) => `v1|milestone_measure.baseline|${milestoneMeasureId}`
+	milestoneMeasureBaseline: (milestoneMeasureId) => `v1|milestone_measure.baseline|${milestoneMeasureId}`,
+	milestoneMeasureGoal: (goalId) => `v1|milestone_measure_goal.target|${goalId}`,
+	routineStepTarget: (stepId) => `v1|routine_step.target|${stepId}`,
+	routineStepGoalTarget: (goalId) => `v1|routine_step_goal.target|${goalId}`,
+	routineStepGoalName: (goalId) => `v1|routine_step_goal.name|${goalId}`
 };
 var INVISIBLE = /[\u200B-\u200D\u2060\uFEFF]/g;
 var NOT_A_LETTER = /[^a-z]+/g;
@@ -6979,15 +6983,48 @@ var READ_TABLES = [
 	"journeys",
 	"measure_entries",
 	"measures",
+	"milestone_measure_goals",
 	"milestone_measures",
 	"milestones",
 	"photos",
 	"recordings",
+	"routine_step_goals",
+	"routine_steps",
 	"sessions",
 	"transcripts"
 ];
+/** Every other table a backup has, and why its rows aren't in the Logbook (spec §10.1). */
+var SKIPPED_TABLES = {
+	__drizzle_migrations: "the version of the app’s schema",
+	schema_meta: "the version of the app’s schema",
+	flows: "the app’s own list of kinds of session",
+	statuses: "the app’s own list of statuses",
+	recording_types: "the app’s own list of kinds of recording",
+	backups: "when backups were made",
+	restores: "when backups were restored",
+	sprints: "timer rounds in test builds"
+};
+/** Every sealed column the reader opens. */
+var READ_SEALED_COLUMNS = {
+	crypto_key_backups: ["encrypted_key"],
+	crypto_keys: ["encrypted_key"],
+	journeys: ["encrypted_name"],
+	measure_entries: ["encrypted_note", "encrypted_value"],
+	measures: ["encrypted_name", "encrypted_unit_label"],
+	milestone_measure_goals: ["encrypted_target"],
+	milestone_measures: ["encrypted_baseline", "encrypted_target_total"],
+	routine_step_goals: ["encrypted_name", "encrypted_target"],
+	routine_steps: ["encrypted_target"],
+	transcripts: ["encrypted_text"]
+};
+/** Columns left closed, and why. */
+var SKIPPED_COLUMNS = {
+	"journeys.encrypted_cover_scene": "the name of a drawing in the app",
+	"crypto_key_backups.hint": "about the passphrase, so it stays out of a file of plain text"
+};
+var quoted = (name) => `"${name.replaceAll("\"", "\"\"")}"`;
 function hasGeneratedColumn(db, table) {
-	const [info] = db.exec(`PRAGMA table_xinfo("${table.replaceAll("\"", "\"\"")}")`);
+	const [info] = db.exec(`PRAGMA table_xinfo(${quoted(table)})`);
 	if (!info) return false;
 	const hidden = info.columns.indexOf("hidden");
 	return info.values.some((column) => Number(column[hidden]) !== 0);
@@ -7030,6 +7067,29 @@ var BackupDatabase = class BackupDatabase {
 			return rows;
 		} finally {
 			statement.free();
+		}
+	}
+	has(table) {
+		return this.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [table]).length > 0;
+	}
+	/** As `all`, for a query of a table that backups from before it don't have: no rows then (spec §10.5). */
+	allIfTable(table, sql) {
+		return this.has(table) ? this.all(sql) : [];
+	}
+	/** Whether it holds rows or sealed values this reader has no name for: it is from a newer app. */
+	holdsMore() {
+		return this.all("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite!_%' ESCAPE '!'").some((row) => {
+			const table = asString(row.name) ?? "";
+			if (!READ_TABLES.includes(table) && !(table in SKIPPED_TABLES)) return this.hasRow(table);
+			const opened = READ_SEALED_COLUMNS[table] ?? [];
+			return this.all(`PRAGMA table_info(${quoted(table)})`).map((column) => asString(column.name) ?? "").filter((column) => column.startsWith("encrypted_") && !opened.includes(column)).filter((column) => !(`${table}.${column}` in SKIPPED_COLUMNS)).some((column) => this.hasRow(table, `WHERE ${quoted(column)} IS NOT NULL`));
+		});
+	}
+	hasRow(table, where = "") {
+		try {
+			return this.all(`SELECT 1 AS one FROM ${quoted(table)} ${where} LIMIT 1`).length > 0;
+		} catch {
+			return true;
 		}
 	}
 	close() {
@@ -7124,6 +7184,177 @@ function zoneSentence(clock) {
 	if (clock.fromBackup) return `Days and times are shown in the time zone this backup was made in (${clock.zone}).`;
 	return `Days and times are shown in this computer’s time zone (${clock.zone}).`;
 }
+var DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+/** A stored local day (`YYYY-MM-DD`) read as UTC, so no time zone moves it; null for anything else. */
+function dayAsUtc(day) {
+	const [, year, month, date] = DAY.exec(day) ?? [];
+	return year ? new Date(Date.UTC(Number(year), Number(month) - 1, Number(date))) : null;
+}
+/** “Dec 5”, with the year when it isn’t `now`’s. */
+function shortDay(day, now = Date.now()) {
+	const year = day.slice(0, 4) === String(new Date(now).getFullYear()) ? void 0 : "numeric";
+	return dayAsUtc(day)?.toLocaleDateString("en-US", {
+		month: "short",
+		day: "numeric",
+		year,
+		timeZone: "UTC"
+	}) ?? day;
+}
+/** “Dec 5, 2026”. */
+function dayWithYear(day) {
+	return dayAsUtc(day)?.toLocaleDateString("en-US", {
+		month: "short",
+		day: "numeric",
+		year: "numeric",
+		timeZone: "UTC"
+	}) ?? day;
+}
+/** “Sunday, December 6, 2026”. */
+function longDay(day) {
+	return dayAsUtc(day)?.toLocaleDateString("en-US", {
+		weekday: "long",
+		year: "numeric",
+		month: "long",
+		day: "numeric",
+		timeZone: "UTC"
+	}) ?? day;
+}
+function dayBefore(day) {
+	const date = dayAsUtc(day);
+	if (!date) return day;
+	date.setUTCDate(date.getUTCDate() - 1);
+	return date.toISOString().slice(0, 10);
+}
+// src/core/count-words.ts
+var GRAMS_PER = {
+	lb: 453.59237,
+	kg: 1e3
+};
+var MILLIMETERS_PER = {
+	mi: 1609344,
+	km: 1e6,
+	m: 1e3,
+	ft: 304.8,
+	in: 25.4,
+	cm: 10
+};
+function grouped(value) {
+	return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(value);
+}
+function duration(ms, kind) {
+	const sign = ms < 0 ? "−" : "";
+	const size = Math.abs(ms);
+	if (kind === "add") {
+		const minutes = Math.round(size / 6e4);
+		const hours = Math.floor(minutes / 60);
+		if (hours === 0) return `${sign}${minutes}m`;
+		return minutes % 60 === 0 ? `${sign}${hours}h` : `${sign}${hours}h ${minutes % 60}m`;
+	}
+	const seconds = Math.round(size / 1e3);
+	const hours = Math.floor(seconds / 3600);
+	const rest = String(seconds % 60).padStart(2, "0");
+	if (hours === 0) return `${sign}${Math.floor(seconds / 60)}:${rest}`;
+	return `${sign}${hours}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}:${rest}`;
+}
+/** “page” for one of “pages”, as the app says it. */
+function unitWord(label, value) {
+	if (Math.abs(value) !== 1) return label;
+	if (/(ss|ch|sh|x)es$/i.test(label)) return label.slice(0, -2);
+	if (/[^s]s$/i.test(label)) return label.slice(0, -1);
+	return label;
+}
+/** A value as the app shows it, with its unit. */
+function countValue(shape, value) {
+	switch (shape.format) {
+		case "time": return duration(value, shape.kind);
+		case "weight": return `${grouped(value / (GRAMS_PER[shape.unit ?? ""] ?? 1))} ${shape.unit ?? "g"}`;
+		case "distance": return `${grouped(value / (MILLIMETERS_PER[shape.unit ?? ""] ?? 1))} ${shape.unit ?? "mm"}`;
+		case "money": try {
+			return new Intl.NumberFormat("en-US", {
+				style: "currency",
+				currency: shape.unit ?? "USD",
+				minimumFractionDigits: Number.isInteger(value / 100) ? 0 : 2
+			}).format(value / 100);
+		} catch {
+			return `${grouped(value / 100)} ${shape.unit ?? ""}`.trim();
+		}
+		case "percent": return `${grouped(value * 100)}%`;
+		default: return shape.unitLabel ? `${grouped(value)} ${unitWord(shape.unitLabel, value)}` : grouped(value);
+	}
+}
+/** “22/20 pages”, “0:45/1:00”. */
+function valueOfGoal(shape, value, goal) {
+	const shown = countValue(shape, value);
+	return `${shape.format === "weight" || shape.format === "distance" || shape.format === "number" ? shown.split(" ")[0] : shown}/${countValue(shape, goal)}`;
+}
+/** “+22 pages” for Add it, “10:18” for Check it. */
+function entryValue(shape, entry) {
+	if (entry.value === null) return "Couldn’t be read";
+	return `${shape.kind === "add" && entry.value >= 0 ? "+" : ""}${countValue(shape, entry.value)}`;
+}
+/** A step marked in one tap: a goal of 1, with no amount to show. */
+function isOnceEachDay(shape, goal) {
+	return shape.format === "number" && shape.kind === "add" && goal === 1;
+}
+/** “20 pages each day”, “once each day”, “no goal”. */
+function dailyGoal(shape, { goal, goalUnreadable }) {
+	if (goalUnreadable) return "goal couldn’t be read";
+	if (goal === null) return "no goal";
+	return isOnceEachDay(shape, goal) ? "once each day" : `${countValue(shape, goal)} each day`;
+}
+/** “Before Dec 5”, “Dec 2 to Dec 4”, or “Dec 2” for one day. */
+function span(past, dayWords) {
+	if (past.from === null) return `Before ${dayWords(past.until)}`;
+	const last = dayBefore(past.until);
+	return past.from >= last ? dayWords(past.from) : `${dayWords(past.from)} to ${dayWords(last)}`;
+}
+/** “Before Dec 5: “Read”, 10 pages each day” in the routine, “Before Dec 1: goal 2 each month” on a
+*  milestone. */
+function pastGoalLine(shape, past, dayWords) {
+	const when = span(past, dayWords);
+	if (past.goalEach === "day") return `${when}: ${past.name === null ? "" : `“${past.name}”, `}${dailyGoal(shape, past)}`;
+	if (past.goalUnreadable) return `${when}: goal couldn’t be read`;
+	if (past.goal === null) return `${when}: no goal`;
+	return `${when}: goal ${countValue(shape, past.goal)}${past.goalEach ? ` each ${past.goalEach}` : ""}`;
+}
+/** “52 pages in all”, “10:18 latest”, “No numbers yet”. */
+function countTotal(count) {
+	if (count.entries.length === 0) return "No numbers yet";
+	if (count.total === null) return "Couldn’t be read";
+	return `${countValue(count, count.total)} ${count.kind === "add" ? "in all" : "latest"}`;
+}
+/** A count’s place in the routine, now or before; empty when it was never in it. */
+function routineLines(count, dayWords) {
+	if (count.inRoutine) return ["In your daily routine"];
+	const [last, ...earlier] = [...count.routineGoals].reverse();
+	if (!last) return [];
+	const goal = dailyGoal(count, last);
+	const isAmount = last.goal !== null && !isOnceEachDay(count, last.goal);
+	const name = last.name === null ? "" : `“${last.name}”, `;
+	return [`In your daily routine before ${dayWords(last.until)}, ${name}${isAmount ? `goal ${goal}` : goal}`, ...earlier.map((past) => pastGoalLine(count, past, dayWords))];
+}
+function milestoneValue(count) {
+	if (count.kind === "add") {
+		const parts = [`${countValue(count, count.total ?? 0)} so far`];
+		if (count.baseline !== null) parts.push(`started at ${countValue(count, count.baseline)}`);
+		return parts;
+	}
+	const parts = [count.total === null ? "no reading yet" : `${countValue(count, count.total)} latest`];
+	if (count.start !== null) parts.push(`started ${countValue(count, count.start)}`);
+	return parts;
+}
+/** One line for a count on a milestone: “Books · 26 so far · goal 24”, “Mile time · 9:48 latest ·
+*  started 11:22 · goal 7:30”, “Dinners · 3 so far · goal 1 each month”. */
+function countLine(count) {
+	const parts = [count.name ?? "A count that couldn’t be read"];
+	if (!(count.unreadable && count.entries.every((entry) => entry.value === null) && count.baseline === null)) parts.push(...milestoneValue(count));
+	if (count.goal !== null) {
+		const each = count.goalEach ? ` each ${count.goalEach}` : "";
+		parts.push(`goal ${countValue(count, count.goal)}${each}`);
+	}
+	if (count.unreadable) parts.push("some of it couldn’t be read");
+	return parts.join(" · ");
+}
 // src/core/counts.ts
 var FORMATS = /* @__PURE__ */ new Set([
 	"number",
@@ -7143,163 +7374,202 @@ function openText(key, packed, aadText) {
 	wipe(padded);
 	return text;
 }
-function openNumber(key, packed, aadText) {
-	const text = openText(key, packed, aadText);
-	if (text === null || text.trim() === "") return null;
-	const value = Number(text);
-	return Number.isFinite(value) ? value : null;
+/** A sealed number that may be empty, and whether one was there that didn't open. */
+function openOptionalNumber(key, value, aadText) {
+	if (value === null || value === void 0) return {
+		number: null,
+		unreadable: false
+	};
+	const text = openText(key, asBytes(value), aadText);
+	const number = text === null || text.trim() === "" ? NaN : Number(text);
+	return Number.isFinite(number) ? {
+		number,
+		unreadable: false
+	} : {
+		number: null,
+		unreadable: true
+	};
+}
+function kindOf(aggregation) {
+	return aggregation === "latest" ? "check" : "add";
+}
+function formatOf(row) {
+	const format = asString(row.format) ?? "number";
+	return FORMATS.has(format) ? format : "number";
 }
 function goalEachOf(period) {
 	return period === "week" || period === "month" ? period : null;
 }
-/** Every milestone's counts, by milestone id. */
-function readCounts(db, keys, milestones, now = Date.now(), dayOf = clockFor(null).day) {
-	const result = /* @__PURE__ */ new Map();
-	const entriesByMeasure = /* @__PURE__ */ new Map();
-	const keyOf = /* @__PURE__ */ new Map();
-	for (const row of db.all("SELECT id, crypto_key_id FROM measures")) {
-		const id = asString(row.id);
-		const keyId = asString(row.crypto_key_id);
-		if (id && keyId) keyOf.set(id, keyId);
-	}
+function readable(entries) {
+	return entries.flatMap((entry) => entry.value === null ? [] : [entry.value]);
+}
+var sum = (values) => values.reduce((total, value) => total + value, 0);
+/** Every number of every count, by count id, oldest first. */
+function readEntries(db, keyOf) {
+	const byCount = /* @__PURE__ */ new Map();
 	for (const row of db.all("SELECT * FROM measure_entries ORDER BY day, created_at, id")) {
 		const id = asString(row.id) ?? "";
-		const measureId = asString(row.measure_id) ?? "";
-		const key = keys.dataKey(keyOf.get(measureId) ?? "");
-		const noteBytes = asBytes(row.encrypted_note);
-		const note = noteBytes ? openText(key, noteBytes, aad.measureEntryNote(id)) : null;
-		const list = entriesByMeasure.get(measureId) ?? [];
+		const countId = asString(row.measure_id) ?? "";
+		const key = keyOf(countId);
+		const note = row.encrypted_note ? openText(key, asBytes(row.encrypted_note), aad.measureEntryNote(id)) : null;
+		const list = byCount.get(countId) ?? [];
 		list.push({
 			day: asString(row.day) ?? "",
-			createdAt: asNumber(row.created_at) ?? 0,
-			value: openNumber(key, asBytes(row.encrypted_value), aad.measureEntryValue(id)),
+			value: openOptionalNumber(key, row.encrypted_value, aad.measureEntryValue(id)).number,
 			fromCheckIn: asString(row.session_id) !== null,
 			note,
-			noteUnreadable: noteBytes !== null && note === null
+			noteUnreadable: Boolean(row.encrypted_note) && note === null
 		});
-		entriesByMeasure.set(measureId, list);
+		byCount.set(countId, list);
 	}
-	const byId = new Map(milestones.map((milestone) => [milestone.id, milestone]));
-	for (const row of db.all(`SELECT mm.*, m.encrypted_name AS encrypted_name, m.format AS format, m.unit AS unit,
-            m.encrypted_unit_label AS encrypted_unit_label, m.crypto_key_id AS crypto_key_id
-     FROM milestone_measures mm JOIN measures m ON m.id = mm.measure_id
-     ORDER BY mm.position IS NULL, mm.position, mm.created_at, mm.id`)) {
-		const milestone = byId.get(asString(row.milestone_id) ?? "");
-		if (!milestone) continue;
+	return byCount;
+}
+/** `rows` by `idColumn`, in their order. */
+function groupBy(rows, idColumn) {
+	const groups = /* @__PURE__ */ new Map();
+	for (const row of rows) {
+		const id = asString(row[idColumn]) ?? "";
+		groups.set(id, [...groups.get(id) ?? [], row]);
+	}
+	return groups;
+}
+/** Past goals by the first day with the next one, each from where the one before it stopped. */
+function pastGoalsFrom(rows, openOne) {
+	let from = null;
+	return rows.map((row) => {
+		const until = asString(row.until_day) ?? "";
+		const past = {
+			from,
+			until,
+			...openOne(row)
+		};
+		from = until;
+		return past;
+	});
+}
+function routineGoalsOf(rows, key, nameNow) {
+	const past = pastGoalsFrom(rows, (row) => {
 		const id = asString(row.id) ?? "";
-		const measureId = asString(row.measure_id) ?? "";
-		const key = keys.dataKey(asString(row.crypto_key_id) ?? "");
-		const name = openText(key, asBytes(row.encrypted_name), aad.measureName(measureId));
-		const labelBytes = asBytes(row.encrypted_unit_label);
-		const unitLabel = labelBytes ? openText(key, labelBytes, aad.measureUnitLabel(measureId)) : null;
-		const targetBytes = asBytes(row.encrypted_target_total);
-		const goal = targetBytes ? openNumber(key, targetBytes, aad.milestoneMeasureTarget(id)) : null;
-		const baselineBytes = asBytes(row.encrypted_baseline);
-		const baseline = baselineBytes ? openNumber(key, baselineBytes, aad.milestoneMeasureBaseline(id)) : null;
+		const name = row.encrypted_name ? openText(key, asBytes(row.encrypted_name), aad.routineStepGoalName(id)) : null;
+		const goal = openOptionalNumber(key, row.encrypted_target, aad.routineStepGoalTarget(id));
+		return {
+			name,
+			nameUnreadable: Boolean(row.encrypted_name) && name === null,
+			goal: goal.number,
+			goalEach: "day",
+			goalUnreadable: goal.unreadable
+		};
+	});
+	return past.map((goal, index) => {
+		const name = past.slice(index).find((later) => later.name !== null)?.name ?? null;
+		return {
+			...goal,
+			name: name === nameNow ? null : name
+		};
+	});
+}
+/** Every count there is: on milestones, in the routine, both, or neither. */
+function readCounts(db, keys) {
+	const rows = db.all("SELECT * FROM measures ORDER BY created_at, id");
+	const keyIds = new Map(rows.map((row) => [asString(row.id) ?? "", asString(row.crypto_key_id) ?? ""]));
+	const keyOf = (countId) => keys.dataKey(keyIds.get(countId) ?? "");
+	const entries = readEntries(db, keyOf);
+	const steps = db.allIfTable("routine_steps", "SELECT measure_id, aggregation FROM routine_steps WHERE measure_id IS NOT NULL ORDER BY position, created_at");
+	const inRoutine = new Set(steps.map((row) => asString(row.measure_id) ?? ""));
+	const aggregations = new Map([...db.all("SELECT measure_id, aggregation FROM milestone_measures ORDER BY created_at, id"), ...steps].map((row) => [asString(row.measure_id) ?? "", asString(row.aggregation)]));
+	const pastRows = groupBy(db.allIfTable("routine_step_goals", "SELECT * FROM routine_step_goals ORDER BY until_day"), "measure_id");
+	const byId = /* @__PURE__ */ new Map();
+	const add = (id, row) => {
+		const key = keyOf(id);
+		const name = openText(key, asBytes(row.encrypted_name), aad.measureName(id));
+		const unitLabel = row.encrypted_unit_label ? openText(key, asBytes(row.encrypted_unit_label), aad.measureUnitLabel(id)) : null;
+		const format = formatOf(row);
+		const kind = kindOf(aggregations.get(id) ?? (format === "number" ? "sum" : "latest"));
+		const own = entries.get(id) ?? [];
+		const values = readable(own);
+		const latest = kind === "add" ? sum(values) : values.at(-1);
+		byId.set(id, {
+			id,
+			name,
+			kind,
+			format,
+			unit: asString(row.unit),
+			unitLabel,
+			unitUnreadable: Boolean(row.encrypted_unit_label) && unitLabel === null,
+			entries: own,
+			total: values.length === 0 ? null : latest,
+			inRoutine: inRoutine.has(id),
+			routineGoals: routineGoalsOf(pastRows.get(id) ?? [], key, name)
+		});
+	};
+	for (const row of rows) add(asString(row.id) ?? "", row);
+	for (const id of entries.keys()) if (!byId.has(id)) add(id, {});
+	return {
+		byId,
+		keyOf
+	};
+}
+/** The routine's counts in its order, then the rest, oldest first. */
+function listCounts({ byId }, routineOrder) {
+	const first = routineOrder.flatMap((id) => byId.get(id) ?? []);
+	return [...first, ...[...byId.values()].filter((count) => !first.includes(count))];
+}
+/** Each milestone's counts, by milestone id. */
+function readMilestoneCounts(db, counts, milestones, now = Date.now(), dayOf = clockFor(null).day) {
+	const result = /* @__PURE__ */ new Map();
+	const byId = new Map(milestones.map((milestone) => [milestone.id, milestone]));
+	const pastRows = groupBy(db.allIfTable("milestone_measure_goals", "SELECT * FROM milestone_measure_goals ORDER BY until_day"), "milestone_measure_id");
+	for (const row of db.all("SELECT * FROM milestone_measures ORDER BY position IS NULL, position, created_at, id")) {
+		const milestone = byId.get(asString(row.milestone_id) ?? "");
+		const count = counts.byId.get(asString(row.measure_id) ?? "");
+		if (!milestone || !count) continue;
+		const id = asString(row.id) ?? "";
+		const key = counts.keyOf(count.id);
+		const goal = openOptionalNumber(key, row.encrypted_target_total, aad.milestoneMeasureTarget(id));
+		const start = openOptionalNumber(key, row.encrypted_baseline, aad.milestoneMeasureBaseline(id));
+		const baseline = start.number;
 		const baselineDay = baseline === null ? null : asString(row.baseline_day);
 		const from = baselineDay ?? dayOf(milestone.createdAt);
 		const reached = dayOf(milestone.reachedAt ?? now);
 		const to = reached < from ? from : reached;
-		const inWindow = (entriesByMeasure.get(measureId) ?? []).filter((entry) => entry.day >= from && entry.day <= to);
-		const entries = inWindow.flatMap((entry) => entry.value === null ? [] : [{
-			day: entry.day,
-			value: entry.value,
-			fromCheckIn: entry.fromCheckIn,
-			note: entry.note
-		}]);
-		const kind = asString(row.aggregation) === "latest" ? "check" : "add";
-		const format = asString(row.format) ?? "number";
-		let total;
-		let start = null;
-		if (kind === "add") total = (baseline ?? 0) + entries.reduce((sum, entry) => sum + entry.value, 0);
-		else {
-			start = baseline ?? entries[0]?.value ?? null;
-			total = entries.at(-1)?.value ?? baseline;
-		}
+		const entries = count.entries.filter((entry) => entry.day >= from && entry.day <= to);
+		const values = readable(entries);
+		const kind = kindOf(asString(row.aggregation));
+		const pastGoals = pastGoalsFrom(pastRows.get(id) ?? [], (past) => {
+			const pastGoal = openOptionalNumber(key, past.encrypted_target, aad.milestoneMeasureGoal(asString(past.id) ?? ""));
+			return {
+				name: null,
+				nameUnreadable: false,
+				goal: pastGoal.number,
+				goalEach: goalEachOf(asString(past.goal_period)),
+				goalUnreadable: pastGoal.unreadable
+			};
+		});
 		const list = result.get(milestone.id) ?? [];
 		list.push({
-			name,
+			countId: count.id,
+			name: count.name,
 			kind,
-			format: FORMATS.has(format) ? format : "number",
-			unit: asString(row.unit),
-			unitLabel,
-			goal,
+			format: count.format,
+			unit: count.unit,
+			unitLabel: count.unitLabel,
+			goal: goal.number,
+			goalUnreadable: goal.unreadable,
 			goalEach: kind === "add" ? goalEachOf(asString(row.goal_period)) : null,
+			pastGoals,
 			baseline,
+			baselineUnreadable: start.unreadable,
 			baselineDay,
+			from,
+			to: milestone.reachedAt === null ? null : to,
 			entries,
-			total,
-			start,
-			unreadable: name === null || labelBytes !== null && unitLabel === null || targetBytes !== null && goal === null || baselineBytes !== null && baseline === null || inWindow.some((entry) => entry.value === null || entry.noteUnreadable)
+			total: kind === "add" ? (baseline ?? 0) + sum(values) : values.at(-1) ?? baseline,
+			start: kind === "add" ? null : baseline ?? values[0] ?? null,
+			unreadable: count.name === null || count.unitUnreadable || goal.unreadable || start.unreadable || pastGoals.some((past) => past.goalUnreadable) || entries.some((entry) => entry.value === null || entry.noteUnreadable)
 		});
 		result.set(milestone.id, list);
 	}
 	return result;
-}
-var GRAMS_PER = {
-	lb: 453.59237,
-	kg: 1e3
-};
-var MILLIMETERS_PER = {
-	mi: 1609344,
-	km: 1e6,
-	m: 1e3,
-	ft: 304.8,
-	in: 25.4,
-	cm: 10
-};
-function grouped(value) {
-	return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(value);
-}
-function duration(ms, kind) {
-	if (kind === "add") {
-		const minutes = Math.round(ms / 6e4);
-		const hours = Math.floor(minutes / 60);
-		if (hours === 0) return `${minutes}m`;
-		return minutes % 60 === 0 ? `${hours}h` : `${hours}h ${minutes % 60}m`;
-	}
-	const seconds = Math.round(ms / 1e3);
-	const hours = Math.floor(seconds / 3600);
-	const rest = String(seconds % 60).padStart(2, "0");
-	if (hours === 0) return `${Math.floor(seconds / 60)}:${rest}`;
-	return `${hours}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}:${rest}`;
-}
-/** A value as the app shows it, with its unit. */
-function countValue(count, value) {
-	switch (count.format) {
-		case "time": return duration(value, count.kind);
-		case "weight": return `${grouped(value / (GRAMS_PER[count.unit ?? ""] ?? 1))} ${count.unit ?? "g"}`;
-		case "distance": return `${grouped(value / (MILLIMETERS_PER[count.unit ?? ""] ?? 1))} ${count.unit ?? "mm"}`;
-		case "money": try {
-			return new Intl.NumberFormat("en-US", {
-				style: "currency",
-				currency: count.unit ?? "USD",
-				minimumFractionDigits: Number.isInteger(value / 100) ? 0 : 2
-			}).format(value / 100);
-		} catch {
-			return `${grouped(value / 100)} ${count.unit ?? ""}`.trim();
-		}
-		case "percent": return `${grouped(value * 100)}%`;
-		default: return count.unitLabel ? `${grouped(value)} ${count.unitLabel}` : grouped(value);
-	}
-}
-function valueParts(count) {
-	if (count.kind === "add") return [`${countValue(count, count.total ?? 0)} so far`];
-	const parts = [count.total === null ? "no reading yet" : `${countValue(count, count.total)} latest`];
-	if (count.start !== null) parts.push(`started ${countValue(count, count.start)}`);
-	return parts;
-}
-/** One line for a count: “Books · 26 so far · goal 24”, “Mile time · 9:48 latest · started 11:22 ·
-*  goal 7:30”, “Dinners · 3 so far · goal 1 each month”. */
-function countLine(count) {
-	const parts = [count.name ?? "A count that couldn’t be read"];
-	if (!(count.unreadable && count.entries.length === 0 && count.baseline === null)) parts.push(...valueParts(count));
-	if (count.goal !== null) {
-		const each = count.goalEach ? ` each ${count.goalEach}` : "";
-		parts.push(`goal ${countValue(count, count.goal)}${each}`);
-	}
-	if (count.unreadable) parts.push("some of it couldn’t be read");
-	return parts.join(" · ");
 }
 // src/core/photos.ts
 var unit = (value) => value === null ? .5 : Math.min(1, Math.max(0, value));
@@ -7411,6 +7681,107 @@ function questionFor(promptKey, flow, recordingType) {
 	const key = fallbackKey(flow, recordingType);
 	return key ? QUESTION_BY_KEY[key] ?? null : null;
 }
+// src/core/routine.ts
+/** The routine's steps as it is now, in order. */
+function readRoutineSteps(db, counts, aims) {
+	return db.allIfTable("routine_steps", "SELECT * FROM routine_steps ORDER BY position, created_at").map((row) => {
+		const id = asString(row.id) ?? "";
+		const milestone = aims.find((aim) => aim.id === asString(row.milestone_id));
+		if (milestone) return {
+			kind: "milestone",
+			id,
+			milestone
+		};
+		const count = counts.byId.get(asString(row.measure_id) ?? "");
+		if (!count) return {
+			kind: "unknown",
+			id
+		};
+		const goal = openOptionalNumber(counts.keyOf(count.id), row.encrypted_target, aad.routineStepTarget(id));
+		return {
+			kind: "count",
+			id,
+			count,
+			goal: goal.number,
+			goalUnreadable: goal.unreadable
+		};
+	});
+}
+/** The local days each milestone was checked in as done, as `<day>|<milestone id>`. */
+function doneMilestones(db, dayOf) {
+	const rows = db.all(`SELECT done_at, milestone_id FROM sessions
+     WHERE flow = 'core' AND status_id != 'pending' AND did_goal = 1
+       AND done_at IS NOT NULL AND milestone_id IS NOT NULL`);
+	return new Set(rows.map((row) => `${dayOf(asNumber(row.done_at) ?? 0)}|${asString(row.milestone_id)}`));
+}
+function valueOn(count, onDay, goal) {
+	const values = readable(onDay);
+	if (values.length === 0) return null;
+	if (count.kind === "add") return sum(values);
+	return goal.goal === null ? values.at(-1) : Math.max(...values);
+}
+function isDone(value, { goal, goalUnreadable }) {
+	if (value === null || goalUnreadable) return false;
+	return goal === null || value >= goal;
+}
+function countStepOn(step, day) {
+	const { count } = step;
+	const past = count.routineGoals.find((goal) => goal.until > day);
+	const goal = past ?? step;
+	const onDay = count.entries.filter((entry) => entry.day === day);
+	const value = valueOn(count, onDay, goal);
+	return {
+		step,
+		name: past?.name ?? count.name,
+		goal: goal.goal,
+		goalUnreadable: goal.goalUnreadable,
+		value,
+		unreadable: onDay.some((entry) => entry.value === null),
+		done: isDone(value, goal)
+	};
+}
+/** Each day with a number for a count in the routine, newest first, with the steps the routine has
+*  now and the goals and names they had then (spec §10.7). */
+function readRoutineDays(db, steps, dayOf) {
+	const counted = new Set(steps.flatMap((step) => step.kind === "count" ? step.count.entries.map((entry) => entry.day) : []));
+	const done = doneMilestones(db, dayOf);
+	return [...counted].sort((a, b) => b.localeCompare(a)).map((day) => {
+		const onDay = steps.map((step) => {
+			if (step.kind === "count") return countStepOn(step, day);
+			return {
+				step,
+				name: step.kind === "milestone" ? step.milestone.entry.text : null,
+				goal: null,
+				goalUnreadable: false,
+				value: null,
+				unreadable: false,
+				done: step.kind === "milestone" && done.has(`${day}|${step.milestone.id}`)
+			};
+		});
+		return {
+			day,
+			done: onDay.filter((each) => each.done).length,
+			steps: onDay
+		};
+	});
+}
+/** “22/20 pages”, “35m”, “couldn’t be read”; null when there is nothing to add to the mark. */
+function dayStepValue({ step, value, goal, goalUnreadable, unreadable }) {
+	if (step.kind !== "count") return null;
+	if (value === null) return unreadable ? "couldn’t be read" : null;
+	const parts = [];
+	if (goal === null) parts.push(countValue(step.count, value));
+	else if (!isOnceEachDay(step.count, goal)) parts.push(valueOfGoal(step.count, value, goal));
+	if (goalUnreadable) parts.push("goal couldn’t be read");
+	if (unreadable) parts.push("some couldn’t be read");
+	return parts.join(", ") || null;
+}
+var A_STEP = "A step that couldn’t be read";
+/** What to call a step whose words aren't there to show. */
+function stepName({ step, name }) {
+	if (name !== null) return name;
+	return step.kind === "milestone" ? "A milestone" : A_STEP;
+}
 // src/core/logbook.ts
 /** Every entry, in the order the download names its files. */
 function everyEntry(book) {
@@ -7456,6 +7827,7 @@ var LogbookBuilder = class {
 	keys;
 	entries;
 	dayOf;
+	allCounts;
 	photos;
 	constructor(db, keys, innerEntries, photoFiles, dayOf) {
 		this.db = db;
@@ -7463,6 +7835,7 @@ var LogbookBuilder = class {
 		this.keys = keys;
 		this.entries = innerEntries;
 		this.photos = readPhotos(db, keys, photoFiles);
+		this.allCounts = readCounts(db, keys);
 	}
 	entryFrom(row, kind) {
 		const recordingId = asString(row.recording_id) ?? "";
@@ -7507,7 +7880,7 @@ var LogbookBuilder = class {
 	}
 	days() {
 		const rows = this.db.all(`SELECT s.id AS session_id, s.created_at AS session_created_at, s.status_id AS session_status,
-              s.check_at AS check_at, s.did_goal AS did_goal, ${ENTRY_COLUMNS}
+              s.check_at AS check_at, s.did_goal AS did_goal, s.milestone_id AS milestone_id, ${ENTRY_COLUMNS}
        FROM sessions s
        JOIN recordings r ON r.session_id = s.id AND r.status_id = 'done'
          AND r.recording_type_id IN ('goal', 'celebration', 'fail_reason')
@@ -7524,6 +7897,7 @@ var LogbookBuilder = class {
 					createdAt: asNumber(row.session_created_at) ?? 0,
 					checkAt: asNumber(row.check_at),
 					outcome: outcomeFor(asNumber(row.did_goal), asString(row.session_status)),
+					milestoneId: asString(row.milestone_id),
 					intention: null,
 					answer: null
 				};
@@ -7566,7 +7940,7 @@ var LogbookBuilder = class {
 	}
 	/** Your week: what stood out, and what feels hardest to start; the newest take of each. */
 	weeks() {
-		const rows = this.db.all(`SELECT s.id AS session_id, s.created_at AS session_created_at, ${ENTRY_COLUMNS}
+		const rows = this.db.all(`SELECT s.id AS session_id, s.created_at AS session_created_at, s.milestone_id AS milestone_id, ${ENTRY_COLUMNS}
        FROM sessions s
        JOIN recordings r ON r.session_id = s.id AND r.status_id = 'done'
          AND r.recording_type_id IN ('reflection', 'hardest_part')
@@ -7581,6 +7955,7 @@ var LogbookBuilder = class {
 				current = {
 					sessionId,
 					createdAt: asNumber(row.session_created_at) ?? 0,
+					milestoneId: asString(row.milestone_id),
 					stoodOut: null,
 					hardest: null
 				};
@@ -7591,14 +7966,23 @@ var LogbookBuilder = class {
 		}
 		return weeks;
 	}
-	/** Every other finished recording with something to show, newest first. */
+	routine(aims) {
+		return readRoutineSteps(this.db, this.allCounts, aims);
+	}
+	routineDays(steps) {
+		return readRoutineDays(this.db, steps, this.dayOf);
+	}
+	counts(steps) {
+		return listCounts(this.allCounts, steps.flatMap((step) => step.kind === "count" ? [step.count.id] : []));
+	}
+	/** Every other finished recording, newest first. */
 	extras(listed) {
 		return this.db.all(`SELECT ${ENTRY_COLUMNS}
        FROM recordings r
        JOIN sessions s ON s.id = r.session_id
        LEFT JOIN transcripts t ON t.recording_id = r.id
        WHERE r.status_id = 'done'
-       ORDER BY r.created_at DESC, r.id DESC`).filter((row) => !listed.has(asString(row.recording_id) ?? "")).map((row) => this.entryFrom(row, "extra")).filter((entry) => entry.audioInBackup || entry.text !== null || entry.textProblem === "unreadable");
+       ORDER BY r.created_at DESC, r.id DESC`).filter((row) => !listed.has(asString(row.recording_id) ?? "")).map((row) => this.entryFrom(row, "extra")).filter((entry) => !entry.typed || entry.text !== null || entry.textProblem === "unreadable");
 	}
 	/** Text in the sealed column was never sealed and reads as it is (spec §8.2). Null when it won't open. */
 	journeyNameFrom(row) {
@@ -7615,8 +7999,7 @@ var LogbookBuilder = class {
 		return padded ? unpadText(padded) : null;
 	}
 	aims() {
-		const rows = this.db.all(`SELECT m.id AS milestone_id, m.created_at AS milestone_created_at, m.reached_at AS reached_at,
-              m.closed_at AS closed_at, m.focused_at AS focused_at,
+		const rows = this.db.all(`SELECT m.*, m.id AS milestone_id, m.created_at AS milestone_created_at,
               j.id AS journey_id, j.crypto_key_id AS journey_key_id,
               j.encrypted_name AS encrypted_journey_name, j.set_aside_at AS set_aside_at,
               ${ENTRY_COLUMNS}
@@ -7627,7 +8010,7 @@ var LogbookBuilder = class {
        LEFT JOIN journeys j ON j.id = jm.journey_id
        LEFT JOIN transcripts t ON t.recording_id = r.id
        ORDER BY m.created_at DESC, m.id DESC`);
-		const counts = readCounts(this.db, this.keys, rows.map((row) => ({
+		const counts = readMilestoneCounts(this.db, this.allCounts, rows.map((row) => ({
 			id: asString(row.milestone_id) ?? "",
 			createdAt: asNumber(row.milestone_created_at) ?? 0,
 			reachedAt: asNumber(row.reached_at)
@@ -7637,6 +8020,8 @@ var LogbookBuilder = class {
 			createdAt: asNumber(row.milestone_created_at) ?? 0,
 			reachedAt: asNumber(row.reached_at),
 			closedAt: asNumber(row.closed_at),
+			ongoingAt: asNumber(row.ongoing_at),
+			aimFor: asNumber(row.target_date),
 			journeyName: asString(row.journey_id) ? this.journeyNameFrom(row) ?? "Journey" : null,
 			counts: counts.get(asString(row.milestone_id) ?? "") ?? [],
 			photo: this.photos.milestones.get(asString(row.milestone_id) ?? "") ?? this.photos.journeys.get(asString(row.journey_id) ?? "") ?? null,
@@ -7681,11 +8066,110 @@ function inlineText(text) {
 }
 /** As `inlineText`, and nothing at the start of the line can begin a heading, a list, or a rule. */
 function blockLine(line) {
-	return inlineText(line).replace(/^(\s*)([#+=-])/, "$1\\$2").replace(/^(\s*\d+)([.)])/, "$1\\$2");
+	return inlineText(line).replace(/^(\s*)([#+=-])/, "$1\\$2").replace(/^(\s*\d+)([.)])(?=\s|$)/, "$1\\$2");
 }
 /** Each line of `text` as a quoted line, whichever line breaks it uses. */
 function quoteLines(text) {
 	return text.split(/\r\n|\r|\n/).map((line) => line.trim() ? `> ${blockLine(line)}` : ">").join("\n");
+}
+// src/core/unopened.ts
+var some = (howMany, one, many) => `${howMany} ${howMany === 1 ? one : many}`;
+var OUTSIDE_COUNTS = [
+	["words", (howMany) => `The words of ${some(howMany, "entry", "entries")}`],
+	["recording", (howMany) => some(howMany, "recording", "recordings")],
+	["photo", (howMany) => some(howMany, "cover photo", "cover photos")],
+	["journey-name", (howMany) => howMany === 1 ? "A journey’s name" : `The names of ${howMany} journeys`],
+	["step", (howMany) => howMany === 1 ? "A step of your daily routine" : `${howMany} steps of your daily routine`],
+	["count-name", (howMany) => howMany === 1 ? "A count’s name" : `The names of ${howMany} counts`]
+];
+var INSIDE_A_COUNT = [
+	[
+		"number",
+		"number",
+		"numbers"
+	],
+	[
+		"note",
+		"note",
+		"notes"
+	],
+	[
+		"unit",
+		"unit",
+		"units"
+	],
+	[
+		"goal",
+		"goal",
+		"goals"
+	],
+	[
+		"past-name",
+		"earlier name",
+		"earlier names"
+	],
+	[
+		"starting-number",
+		"starting number",
+		"starting numbers"
+	]
+];
+var howManyOf = (items, test) => items.filter(test).length;
+function insideCount(count, book) {
+	const onMilestones = book.aims.flatMap((aim) => aim.counts).filter((each) => each.countId === count.id);
+	const steps = book.routine.filter((step) => step.kind === "count" && step.count.id === count.id);
+	const goals = [
+		...count.routineGoals,
+		...onMilestones,
+		...onMilestones.flatMap((each) => each.pastGoals),
+		...steps.filter((step) => step.kind === "count")
+	];
+	return {
+		number: howManyOf(count.entries, (entry) => entry.value === null),
+		note: howManyOf(count.entries, (entry) => entry.noteUnreadable),
+		unit: count.unitUnreadable ? 1 : 0,
+		goal: howManyOf(goals, (goal) => goal.goalUnreadable),
+		"past-name": howManyOf(count.routineGoals, (goal) => goal.nameUnreadable),
+		"starting-number": howManyOf(onMilestones, (each) => each.baselineUnreadable)
+	};
+}
+/** Everything in the backup that didn't open, for the page and the download to name.
+*  `unopenedRecordings` is for the download, which opens every one. */
+function couldNotOpen(book, unopenedRecordings) {
+	const entries = everyEntry(book).map(({ entry }) => entry);
+	const photos = new Map([...book.aims, ...book.journeys].map(({ photo }) => [photo?.id, photo]));
+	const outside = {
+		words: howManyOf(entries, (entry) => entry.textProblem === "unreadable"),
+		recording: unopenedRecordings ?? howManyOf(entries, (entry) => entry.audioPath !== null && !entry.audioInBackup),
+		photo: howManyOf([...photos.values()], (photo) => photo !== null && photo.jpeg === null),
+		"journey-name": howManyOf(book.journeys, (journey) => journey.name === null),
+		step: howManyOf(book.routine, (step) => step.kind === "unknown"),
+		"count-name": howManyOf(book.counts, (count) => count.name === null)
+	};
+	const list = [];
+	for (const [what, words] of OUTSIDE_COUNTS) {
+		const howMany = outside[what] ?? 0;
+		if (howMany > 0) list.push({
+			what,
+			where: null,
+			howMany,
+			shown: words(howMany)
+		});
+	}
+	for (const count of book.counts) {
+		const inside = insideCount(count, book);
+		for (const [what, one, many] of INSIDE_A_COUNT) {
+			const howMany = inside[what] ?? 0;
+			if (howMany === 0) continue;
+			list.push({
+				what,
+				where: count.name,
+				howMany,
+				shown: `${some(howMany, one, many)} in ${count.name ?? "a count"}`
+			});
+		}
+	}
+	return list;
 }
 // src/core/export.ts
 var OUTCOME_WORDS = {
@@ -7795,6 +8279,79 @@ function savedAsByPath(source, written) {
 	}
 	return saved;
 }
+function unopenedIn(source, written) {
+	return couldNotOpen(source, everyEntry(source).filter(({ entry }) => entry.audioPath !== null && !written.has(entry.recordingId)).length);
+}
+var HOLDS_MORE = "This backup holds something this reader doesn’t know yet. Look for a newer copy of the reader.";
+var pastGoalsMarkdown = (shape, past, indent) => [...past].reverse().map((goal) => `${indent}- ${inlineText(pastGoalLine(shape, goal, dayWithYear))}`);
+function stepMarkdown(step, index) {
+	const start = `${index + 1}. `;
+	if (step.kind === "milestone") return [`${start}Milestone: ${inlineText(stepName({
+		step,
+		name: step.milestone.entry.text
+	}))}`];
+	if (step.kind === "unknown") return [`${start}${stepName({
+		step,
+		name: null
+	})}`];
+	return [`${start}${blockLine(`${step.count.name ?? "A count that couldn’t be read"}: ${dailyGoal(step.count, step)}`)}`, ...pastGoalsMarkdown(step.count, step.count.routineGoals, "   ")];
+}
+function countMarkdown(count) {
+	const [inRoutine, ...before] = routineLines(count, dayWithYear);
+	const summary = [countTotal(count), inRoutine].filter((line) => line !== void 0);
+	return [
+		`### ${inlineText(count.name ?? "A count that couldn’t be read")}`,
+		"",
+		blockLine(`${summary.join(". ")}.`),
+		"",
+		...before.map((line) => `- ${inlineText(line)}`),
+		...before.length > 0 ? [""] : [],
+		...[...count.entries].reverse().map((entry) => {
+			const how = entry.fromCheckIn ? "at your check-in" : "added by hand";
+			const note = entry.note ? `. ${entry.note.replace(/\s+/g, " ")}` : "";
+			const unopenedNote = entry.noteUnreadable ? ". Its note couldn’t be read" : "";
+			const value = entry.value === null ? "couldn’t be read" : entryValue(count, entry);
+			return `- ${inlineText(`${entry.day}: ${value}, ${how}${note}${unopenedNote}`)}`;
+		}),
+		...count.entries.length > 0 ? [""] : []
+	];
+}
+function routineDayMarkdown(day) {
+	return [
+		`**Daily routine** ${day.done} of ${day.steps.length} done`,
+		"",
+		...day.steps.map((each) => {
+			const value = dayStepValue(each);
+			return `- [${each.done ? "x" : " "}] ${inlineText(stepName(each) + (value ? `: ${value}` : ""))}`;
+		}),
+		""
+	];
+}
+/** The routine’s days and the entries’, one group a date, newest first. */
+function byDate({ days, routineDays, clock }) {
+	const groups = new Map(routineDays.map((routine) => [routine.day, {
+		day: routine.day,
+		routine,
+		days: []
+	}]));
+	for (const day of days) {
+		const date = clock.day(day.createdAt);
+		const group = groups.get(date) ?? {
+			day: date,
+			routine: null,
+			days: []
+		};
+		group.days.push(day);
+		groups.set(date, group);
+	}
+	return [...groups.values()].sort((a, b) => b.day.localeCompare(a.day));
+}
+/** “Running · I want to run a half marathon”: what a day worked on. */
+function milestoneOf(source, milestoneId) {
+	const aim = source.aims.find((each) => each.id === milestoneId);
+	if (!aim) return null;
+	return [aim.journeyName, aim.entry.text].filter(Boolean).join(" · ") || null;
+}
 function aimLabel(aim) {
 	if (aim.current) return "Now";
 	if (aim.reachedAt !== null || aim.closedAt !== null) return "Earlier";
@@ -7815,6 +8372,8 @@ function buildMarkdown(source, written, cutShort = /* @__PURE__ */ new Set()) {
 		const status = [`Set ${source.clock.longDate(aim.createdAt)}`];
 		if (aim.reachedAt) status.push(`you got there ${source.clock.longDate(aim.reachedAt)}`);
 		if (aim.closedAt && aim.reachedAt === null) status.push(`replaced ${source.clock.longDate(aim.closedAt)}`);
+		if (aim.ongoingAt !== null) status.push("ongoing");
+		if (aim.aimFor !== null) status.push(`aim for ${source.clock.longDate(aim.aimFor)}`);
 		const heading = [aimLabel(aim), aim.journeyName && inlineText(aim.journeyName)].filter(Boolean).join(" · ");
 		out.push(`### ${heading}`, "", `${status.join("; ")}.`, "");
 		const photoLine = photoMarkdown(aim.photo, written);
@@ -7822,19 +8381,12 @@ function buildMarkdown(source, written, cutShort = /* @__PURE__ */ new Set()) {
 		out.push(block(aim.entry), "");
 		if (aim.counts.length > 0) {
 			out.push("Counts:", "");
-			for (const count of aim.counts) {
-				out.push(`- ${inlineText(countLine(count))}`);
-				for (const entry of [...count.entries].reverse()) {
-					const amount = countValue(count, entry.value);
-					const sign = count.kind === "add" && entry.value >= 0 ? "+" : "";
-					const source = entry.fromCheckIn ? "at your check-in" : "added by hand";
-					const note = entry.note ? `. ${inlineText(entry.note.replace(/\s+/g, " "))}` : "";
-					out.push(`  - ${inlineText(entry.day)}: ${sign}${amount}, ${source}${note}`);
-				}
-			}
+			for (const count of aim.counts) out.push(`- ${blockLine(countLine(count))}`, ...pastGoalsMarkdown(count, count.pastGoals, "  "));
 			out.push("");
 		}
 	});
+	if (source.routine.length > 0) out.push("## Daily routine", "", ...source.routine.flatMap(stepMarkdown), "");
+	if (source.counts.length > 0) out.push("## Counts", "", ...source.counts.flatMap(countMarkdown));
 	if (source.journeys.length > 0) {
 		out.push("## Journeys", "");
 		for (const journey of source.journeys) {
@@ -7846,12 +8398,18 @@ function buildMarkdown(source, written, cutShort = /* @__PURE__ */ new Set()) {
 		}
 	}
 	out.push("## Days", "");
-	if (source.days.length === 0) out.push("_No days in this backup._", "");
-	for (const day of source.days) {
-		out.push(`### ${source.clock.longDate(day.createdAt)}`, "");
-		if (day.intention) out.push(block(day.intention), "");
-		out.push(`**${CHECK_IN_QUESTION}** ${outcomeWords(day.outcome)}`, "");
-		if (day.answer) out.push(block(day.answer), "");
+	const groups = byDate(source);
+	if (groups.length === 0) out.push("_No days in this backup._", "");
+	for (const { day: date, routine, days } of groups) {
+		out.push(`### ${longDay(date)}`, "");
+		if (routine) out.push(...routineDayMarkdown(routine));
+		for (const day of days) {
+			const milestone = milestoneOf(source, day.milestoneId);
+			if (milestone) out.push(blockLine(milestone), "");
+			if (day.intention) out.push(block(day.intention), "");
+			out.push(`**${CHECK_IN_QUESTION}** ${outcomeWords(day.outcome)}`, "");
+			if (day.answer) out.push(block(day.answer), "");
+		}
 	}
 	if (source.weeks.length > 0) {
 		out.push("## Your weeks", "");
@@ -7863,6 +8421,13 @@ function buildMarkdown(source, written, cutShort = /* @__PURE__ */ new Set()) {
 	if (source.extras.length > 0) {
 		out.push("## Other recordings", "");
 		for (const entry of source.extras) out.push(`### ${source.clock.longDate(entry.createdAt)}`, "", block(entry, "Extra take"), "");
+	}
+	const unopened = unopenedIn(source, written);
+	if (unopened.length > 0 || source.holdsMore) {
+		out.push("## What couldn’t be opened", "");
+		out.push(...unopened.map((each) => `- ${inlineText(each.shown)}`));
+		if (unopened.length > 0) out.push("");
+		if (source.holdsMore) out.push(HOLDS_MORE, "");
 	}
 	if (source.problems.length > 0) {
 		out.push("## Problems found in the backup", "");
@@ -7889,19 +8454,76 @@ function entryJson(entry, written, cutShort) {
 		textProblem: entry.textProblem
 	};
 }
+function pastGoalJson(shape, past) {
+	return {
+		from: past.from,
+		until: past.until,
+		name: past.name,
+		goal: past.goal,
+		goalEach: past.goalEach,
+		shown: pastGoalLine(shape, past, dayWithYear),
+		unreadable: past.goalUnreadable || past.nameUnreadable
+	};
+}
+function stepJson(step) {
+	if (step.kind === "count") return {
+		kind: "count",
+		count: step.count.id,
+		name: step.count.name,
+		goalEachDay: step.goal,
+		shown: dailyGoal(step.count, step),
+		pastGoals: step.count.routineGoals.map((past) => pastGoalJson(step.count, past)),
+		unreadable: step.goalUnreadable || step.count.name === null
+	};
+	if (step.kind === "milestone") return {
+		kind: "milestone",
+		milestone: step.milestone.id,
+		name: step.milestone.entry.text,
+		unreadable: false
+	};
+	return {
+		kind: "unknown",
+		name: null,
+		unreadable: true
+	};
+}
+function countJson(count) {
+	return {
+		id: count.id,
+		name: count.name,
+		kind: count.kind === "add" ? "add-it" : "check-it",
+		format: count.format,
+		unit: count.unit,
+		unitWord: count.unitLabel,
+		total: count.total,
+		shown: countTotal(count),
+		inDailyRoutine: count.inRoutine,
+		pastGoals: count.routineGoals.map((past) => pastGoalJson(count, past)),
+		unreadable: count.name === null || count.unitUnreadable,
+		entries: count.entries.map((entry) => ({
+			day: entry.day,
+			value: entry.value,
+			shown: entryValue(count, entry),
+			atCheckIn: entry.fromCheckIn,
+			note: entry.note,
+			unreadable: entry.value === null || entry.noteUnreadable
+		}))
+	};
+}
 function buildJson(source, written, cutShort = /* @__PURE__ */ new Set()) {
 	const entryOf = (one) => entryJson(one, written, cutShort);
 	const savedAs = savedAsByPath(source, written);
 	const iso = (ms) => ms === null ? null : new Date(ms).toISOString();
 	return `${JSON.stringify({
 		format: "yearwego-logbook",
-		version: 1,
+		version: 2,
 		backup: {
 			createdAt: source.backupCreatedAt,
 			appVersion: source.appVersion,
 			timeZone: source.clock.zone
 		},
 		whereYoureHeaded: source.aims.map((aim) => ({
+			id: aim.id,
 			current: aim.current,
 			setAside: aim.setAside,
 			journey: aim.journeyName,
@@ -7910,6 +8532,7 @@ function buildJson(source, written, cutShort = /* @__PURE__ */ new Set()) {
 				file: written.get(aim.photo.id) ?? null
 			} : null,
 			counts: aim.counts.map((count) => ({
+				id: count.countId,
 				name: count.name,
 				kind: count.kind === "add" ? "add-it" : "check-it",
 				format: count.format,
@@ -7921,21 +8544,35 @@ function buildJson(source, written, cutShort = /* @__PURE__ */ new Set()) {
 				startDay: count.baselineDay,
 				total: count.total,
 				shown: countLine(count),
-				unreadable: count.unreadable,
-				entries: count.entries.map((entry) => ({
-					day: entry.day,
-					value: entry.value,
-					shown: countValue(count, entry.value),
-					atCheckIn: entry.fromCheckIn,
-					note: entry.note
-				}))
+				from: count.from,
+				to: count.to,
+				pastGoals: count.pastGoals.map((past) => pastGoalJson(count, past)),
+				unreadable: count.unreadable
 			})),
 			setAt: iso(aim.createdAt),
+			ongoingAt: iso(aim.ongoingAt),
+			aimFor: aim.aimFor === null ? null : source.clock.day(aim.aimFor),
 			reachedAt: iso(aim.reachedAt),
 			closedAt: iso(aim.closedAt),
 			replacedAt: aim.reachedAt === null ? iso(aim.closedAt) : null,
 			entry: entryOf(aim.entry)
 		})),
+		dailyRoutine: {
+			steps: source.routine.map(stepJson),
+			days: source.routineDays.map((day) => ({
+				date: day.day,
+				done: day.done,
+				steps: day.steps.map((each) => ({
+					name: each.name,
+					value: each.value,
+					goal: each.goal,
+					done: each.done,
+					shown: dayStepValue(each),
+					unreadable: each.unreadable || each.goalUnreadable
+				}))
+			}))
+		},
+		counts: source.counts.map(countJson),
 		journeys: source.journeys.map((journey) => ({
 			name: journey.name,
 			setAsideAt: iso(journey.setAsideAt),
@@ -7949,6 +8586,7 @@ function buildJson(source, written, cutShort = /* @__PURE__ */ new Set()) {
 			checkInDueAt: iso(day.checkAt),
 			kind: "day",
 			checkInQuestion: CHECK_IN_QUESTION,
+			milestone: day.milestoneId,
 			outcome: day.outcome,
 			intention: entryOf(day.intention),
 			answer: entryOf(day.answer)
@@ -7956,6 +8594,7 @@ function buildJson(source, written, cutShort = /* @__PURE__ */ new Set()) {
 		weeks: source.weeks.map((week) => ({
 			date: source.clock.day(week.createdAt),
 			startedAt: iso(week.createdAt),
+			milestone: week.milestoneId,
 			stoodOut: entryOf(week.stoodOut),
 			hardestToStart: entryOf(week.hardest)
 		})),
@@ -7963,6 +8602,8 @@ function buildJson(source, written, cutShort = /* @__PURE__ */ new Set()) {
 			...entryOf(extra),
 			recordingType: extra.recordingType
 		})),
+		couldNotOpen: unopenedIn(source, written),
+		holdsMore: source.holdsMore,
 		problems: source.problems.map((problem) => ({
 			...problem,
 			savedAs: problem.path ? savedAs.get(problem.path) ?? null : null
@@ -8120,6 +8761,9 @@ async function readBackup(archive, db, keys) {
 	const clock = clockFor(archive.manifest?.created_at ?? null);
 	const builder = new LogbookBuilder(db, keys, archive.entries, await readPhotoFiles(db, archive.entries), clock.day);
 	const aims = builder.aims();
+	const routine = builder.routine(aims);
+	const routineDays = builder.routineDays(routine);
+	const counts = builder.counts(routine);
 	const days = builder.days();
 	const journeys = builder.journeys();
 	const weeks = builder.weeks();
@@ -8130,7 +8774,17 @@ async function readBackup(archive, db, keys) {
 		weeks,
 		extras: []
 	}).map(({ entry }) => entry.recordingId));
-	const extras = builder.extras(listed);
+	const book = {
+		aims,
+		routine,
+		routineDays,
+		counts,
+		days,
+		journeys,
+		weeks,
+		extras: builder.extras(listed)
+	};
+	const holdsMore = db.holdsMore();
 	const decryptAudio = async (entry) => {
 		if (!entry.audioPath) return {
 			ok: false,
@@ -8163,11 +8817,9 @@ async function readBackup(archive, db, keys) {
 		info,
 		integrity: archive.integrity,
 		clock,
-		aims,
-		days,
-		journeys,
-		weeks,
-		extras,
+		...book,
+		couldNotOpen: couldNotOpen(book),
+		holdsMore,
 		decryptAudio,
 		exportAll: async () => {
 			stopIfClosed();
@@ -8175,11 +8827,8 @@ async function readBackup(archive, db, keys) {
 				backupCreatedAt: info.createdAt,
 				appVersion: info.appVersion,
 				clock,
-				aims,
-				days,
-				journeys,
-				weeks,
-				extras,
+				...book,
+				holdsMore,
 				problems: archive.integrity.problems,
 				decryptAudio: async (entry) => {
 					stopIfClosed();
@@ -11342,13 +11991,19 @@ function coverPhotoFor(aim) {
 		style: `object-position: ${x}% ${y}%`
 	});
 }
-/** A milestone's counts, one line each. */
+/** A milestone's counts, one line each, and the goals each had before. */
 function countsFor(aim) {
 	if (aim.counts.length === 0) return null;
 	return h("ul", {
 		class: "counts",
 		"aria-label": "Counts"
-	}, ...aim.counts.map((count) => h("li", {}, countLine(count))));
+	}, ...aim.counts.flatMap((count) => [h("li", {}, countLine(count)), ...[...count.pastGoals].reverse().map((past) => h("li", {}, pastGoalLine(count, past, (day) => shortDay(day))))]));
+}
+/** “Ongoing”, or the day a milestone aims for. */
+function aimsFor(backup, aim) {
+	if (aim.ongoingAt !== null) return h("p", { class: "open-line" }, "Ongoing");
+	if (aim.aimFor === null) return null;
+	return h("p", { class: "open-line" }, `Aim for ${backup.clock.shortDate(aim.aimFor)}`);
 }
 function currentAimCard(backup, aim, anySaved) {
 	const label = h("h2", {
@@ -11362,17 +12017,18 @@ function currentAimCard(backup, aim, anySaved) {
 	return h("article", {
 		class: "aim-card",
 		"aria-labelledby": "aim-label"
-	}, label, coverPhotoFor(aim), aim.journeyName ? h("p", { class: "caption" }, aim.journeyName) : null, wordsFor(aim.entry), playerFor(backup, aim.entry, `where you’re headed, set ${backup.clock.longDate(aim.createdAt)}`), countsFor(aim));
+	}, label, coverPhotoFor(aim), aim.journeyName ? h("p", { class: "caption" }, aim.journeyName) : null, wordsFor(aim.entry), playerFor(backup, aim.entry, `where you’re headed, set ${backup.clock.longDate(aim.createdAt)}`), aimsFor(backup, aim), countsFor(aim));
 }
 /** Why a milestone that isn’t the current one is still unreached; null once it is reached or closed. */
 function openStatus(aim) {
 	if (aim.reachedAt !== null || aim.closedAt !== null) return null;
-	return aim.setAside ? "Journey set aside" : "Still open";
+	if (aim.setAside) return "Journey set aside";
+	return aim.ongoingAt === null ? "Still open" : null;
 }
 function earlierAimCard(backup, aim) {
 	const status = openStatus(aim);
-	const kind = status ? "Open milestone" : "Where you were headed";
-	return h("article", { class: "entry-card" }, coverPhotoFor(aim), h("p", { class: "caption" }, `${aim.journeyName ?? kind} · ${backup.clock.shortDate(aim.createdAt)}`), wordsFor(aim.entry), playerFor(backup, aim.entry, `${kind.toLowerCase()}, set ${backup.clock.longDate(aim.createdAt)}`), countsFor(aim), aim.reachedAt ? h("p", { class: "reached" }, `Reached ${backup.clock.shortDate(aim.reachedAt)}`) : null, status ? h("p", { class: "open-line" }, status) : null);
+	const kind = aim.reachedAt === null && aim.closedAt === null ? "Open milestone" : "Where you were headed";
+	return h("article", { class: "entry-card" }, coverPhotoFor(aim), h("p", { class: "caption" }, `${aim.journeyName ?? kind} · ${backup.clock.shortDate(aim.createdAt)}`), wordsFor(aim.entry), playerFor(backup, aim.entry, `${kind.toLowerCase()}, set ${backup.clock.longDate(aim.createdAt)}`), countsFor(aim), aimsFor(backup, aim), aim.reachedAt ? h("p", { class: "reached" }, `Reached ${backup.clock.shortDate(aim.reachedAt)}`) : null, status ? h("p", { class: "open-line" }, status) : null);
 }
 function railRow(node, card, links) {
 	const rail = h("div", {
@@ -11385,13 +12041,64 @@ function railRow(node, card, links) {
 	row.classList.toggle("has-next", links.next);
 	return row;
 }
-function dayCard(backup, day) {
+var capitalised = (text) => `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+function stepRow(step) {
+	const name = step.kind === "count" ? step.count.name ?? "A count that couldn’t be read" : null;
+	if (step.kind === "count") return h("li", {}, h("div", { class: "step" }, h("span", { class: "step-name" }, name), h("span", { class: "step-value" }, capitalised(dailyGoal(step.count, step)))), ...[...step.count.routineGoals].reverse().map((past) => h("p", { class: "was" }, pastGoalLine(step.count, past, (day) => shortDay(day)))));
+	const isMilestone = step.kind === "milestone";
+	return h("li", { class: "step" }, h("span", { class: isMilestone ? "step-name step-milestone" : "step-name" }, stepName({
+		step,
+		name: isMilestone ? step.milestone.entry.text : null
+	})), isMilestone ? h("span", { class: "step-value" }, "Milestone") : null);
+}
+/** The daily routine as it is now. */
+function routineCard(steps) {
+	return h("article", {
+		class: "entry-card",
+		"aria-labelledby": "routine-label"
+	}, h("ol", { class: "routine" }, ...steps.map(stepRow)));
+}
+function numberRow(count, entry) {
+	return h("li", {}, h("span", { class: "number-day" }, shortDay(entry.day)), h("span", { class: "number-value" }, entryValue(count, entry)), h("span", { class: "number-from" }, entry.fromCheckIn ? "From your check-in" : "Added by hand"), entry.note ? h("span", { class: "number-note" }, entry.note) : null, entry.noteUnreadable ? h("span", { class: "number-note" }, "Its note couldn’t be read") : null);
+}
+/** A count's numbers, closed at first. The rows are made when it opens, so years of them don't slow the page. */
+function everyNumber(count) {
+	if (count.entries.length === 0) return null;
+	const rows = h("ul", { class: "numbers-list" });
+	const details = h("details", { class: "numbers" }, h("summary", {}, `Every number (${count.entries.length.toLocaleString("en-US")})`, h("span", { class: "visually-hidden" }, ` in ${count.name ?? "A count that couldn’t be read"}`), icon("chevronDown")), rows);
+	details.addEventListener("toggle", () => rows.replaceChildren(...[...count.entries].reverse().map((entry) => numberRow(count, entry))), { once: true });
+	return details;
+}
+function countCard(count) {
+	return h("article", { class: "entry-card" }, h("h3", { class: "caption" }, count.name ?? "A count that couldn’t be read"), h("p", { class: "count-total" }, countTotal(count)), ...routineLines(count, (day) => shortDay(day)).map((line) => h("p", { class: "was" }, line)), everyNumber(count));
+}
+function routineDayRow(routine) {
+	const steps = routine.steps.map((each) => h("li", { class: "step" }, h("span", { class: each.done ? "mark done" : "mark" }, each.done ? icon("check") : null), h("span", { class: each.step.kind === "milestone" ? "step-name step-milestone" : "step-name" }, stepName(each), h("span", { class: "visually-hidden" }, each.done ? ", done" : ", not done")), h("span", { class: "step-value" }, dayStepValue(each))));
+	return railRow(h("span", { class: "node-ring" }), h("div", { class: "entry-card" }, h("p", { class: "caption" }, `Daily routine · ${routine.done} of ${routine.steps.length} done`), h("ul", { class: "routine routine-day" }, ...steps)), {
+		prev: false,
+		next: false
+	});
+}
+/** A date's routine, then what was said that day. */
+function dateCard(backup, { day, routine, days }) {
+	const date = longDay(day);
+	return h("article", {
+		class: "day",
+		"aria-label": date
+	}, h("h3", { class: "day-label" }, date), routine ? routineDayRow(routine) : null, ...days.map((each) => h("div", {}, ...dayRows(backup, each))));
+}
+function dayRows(backup, day) {
 	const date = backup.clock.longDate(day.createdAt);
+	const journey = backup.aims.find((aim) => aim.id === day.milestoneId)?.journeyName;
 	const answered = day.outcome === "did-it" || day.outcome === "didnt";
 	const rows = [];
 	if (day.intention) {
 		const openLine = answered ? null : h("p", { class: "open-line" }, outcomeWords(day.outcome));
-		rows.push(railRow(h("span", { class: "node-ring" }), h("div", { class: "entry-card" }, h("p", { class: "caption" }, `Intention · ${backup.clock.timeOfDay(day.intention.createdAt)}`), wordsFor(day.intention), playerFor(backup, day.intention, `intention, ${date}`), openLine), {
+		rows.push(railRow(h("span", { class: "node-ring" }), h("div", { class: "entry-card" }, h("p", { class: "caption" }, [
+			"Intention",
+			journey,
+			backup.clock.timeOfDay(day.intention.createdAt)
+		].filter(Boolean).join(" · ")), wordsFor(day.intention), playerFor(backup, day.intention, `intention, ${date}`), openLine), {
 			prev: false,
 			next: answered
 		}));
@@ -11404,10 +12111,7 @@ function dayCard(backup, day) {
 			next: false
 		}));
 	}
-	return h("article", {
-		class: "day",
-		"aria-label": date
-	}, h("h3", { class: "day-label" }, date), h("div", {}, ...rows));
+	return rows;
 }
 /** A take's caption, words, and player. The spoken label names the kind and the date, never the person's words. */
 function takeRows(backup, entry, label) {
@@ -11433,11 +12137,15 @@ function extraCard(backup, entry) {
 	return h("article", { class: "entry-card extra" }, ...takeRows(backup, entry, (entry.question ?? "Extra take").replace(/\?$/, "")));
 }
 function problemsNotice(backup) {
-	if (backup.integrity.ok) return null;
+	const { integrity, couldNotOpen, holdsMore } = backup;
+	if (integrity.ok && couldNotOpen.length === 0 && !holdsMore) return null;
+	const list = (lines) => h("ul", {}, ...lines.map((line) => h("li", {}, line)));
+	const checks = integrity.ok ? [] : [h("p", {}, "Some of this backup didn’t pass its checks. Everything that could be opened is shown below."), list(integrity.problems.map((problem) => `${PROBLEM_TEXT[problem.kind] ?? problem.kind} ${problem.path ?? ""}`.trim()))];
+	const unopened = couldNotOpen.length === 0 ? [] : [h("p", {}, "Some of this backup couldn’t be opened. Everything else is shown below."), list(couldNotOpen.map((each) => each.shown))];
 	return h("div", {
 		class: "problems",
 		role: "note"
-	}, icon("warning"), h("div", {}, h("p", {}, "Some of this backup didn’t pass its checks. Everything that could be opened is shown below."), h("ul", {}, ...backup.integrity.problems.map((problem) => h("li", {}, `${PROBLEM_TEXT[problem.kind] ?? problem.kind} ${problem.path ?? ""}`.trim())))));
+	}, icon("warning"), h("div", {}, ...checks, ...unopened, holdsMore ? h("p", {}, HOLDS_MORE) : null));
 }
 function renderLogbook(backup) {
 	document.title = "Your Logbook · YearWeGo Reader";
@@ -11492,12 +12200,16 @@ function renderLogbook(backup) {
 		class: "display",
 		tabindex: "-1"
 	}, "Your Logbook");
-	const head = h("section", { class: "logbook-head" }, Number.isNaN(made) ? null : h("p", { class: "eyebrow" }, `Backup made ${backup.clock.longDate(made)}`), heading, h("p", { class: "lede" }, [...backup.aims, ...backup.journeys].some((owner) => owner.photo?.jpeg) ? "Download everything saves one zip file with every recording as an .aac audio file, each cover photo as a .jpg image, every day in words (logbook.md), and the same in JSON (logbook.json)." : "Download everything saves one zip file with every recording as an .aac audio file, every day in words (logbook.md), and the same in JSON (logbook.json)."), h("p", { class: "meta" }, zoneSentence(backup.clock)), status, problemsNotice(backup));
-	const aims = h("aside", { class: "aims" }, currentAimCard(backup, current, backup.aims.length > 0), earlier.length > 0 ? h("h2", { class: "earlier-label" }, "Earlier") : null, ...earlier.map((aim) => earlierAimCard(backup, aim)), backup.journeys.length > 0 ? h("h2", { class: "earlier-label" }, "Journeys") : null, ...backup.journeys.map((journey) => journeyCard(backup, journey)));
+	const head = h("section", { class: "logbook-head" }, Number.isNaN(made) ? null : h("p", { class: "eyebrow" }, `Backup made ${backup.clock.longDate(made)}`), heading, h("p", { class: "lede" }, [...backup.aims, ...backup.journeys].some((owner) => owner.photo?.jpeg) ? "Download everything saves one zip file with every recording as an .aac audio file, each cover photo as a .jpg image, every day, count, and number in words (logbook.md), and the same in JSON (logbook.json)." : "Download everything saves one zip file with every recording as an .aac audio file, every day, count, and number in words (logbook.md), and the same in JSON (logbook.json)."), h("p", { class: "meta" }, zoneSentence(backup.clock)), status, problemsNotice(backup));
+	const aims = h("aside", { class: "aims" }, currentAimCard(backup, current, backup.aims.length > 0), backup.routine.length > 0 ? h("h2", {
+		class: "earlier-label",
+		id: "routine-label"
+	}, "Daily routine") : null, backup.routine.length > 0 ? routineCard(backup.routine) : null, backup.counts.length > 0 ? h("h2", { class: "earlier-label" }, "Counts") : null, ...backup.counts.map(countCard), earlier.length > 0 ? h("h2", { class: "earlier-label" }, "Earlier") : null, ...earlier.map((aim) => earlierAimCard(backup, aim)), backup.journeys.length > 0 ? h("h2", { class: "earlier-label" }, "Journeys") : null, ...backup.journeys.map((journey) => journeyCard(backup, journey)));
+	const dates = byDate(backup);
 	const days = h("section", { "aria-labelledby": "days-title" }, h("h2", {
 		class: "section-title",
 		id: "days-title"
-	}, "Days"), backup.days.length === 0 ? h("p", { class: "meta" }, "No days in this backup.") : null, ...backup.days.map((day) => dayCard(backup, day)), backup.weeks.length > 0 ? h("h2", { class: "section-title" }, "Your weeks") : null, ...backup.weeks.map((week) => weekCard(backup, week)), backup.extras.length > 0 ? h("h2", { class: "section-title" }, "Other recordings") : null, ...backup.extras.map((entry) => extraCard(backup, entry)));
+	}, "Days"), dates.length === 0 ? h("p", { class: "meta" }, "No days in this backup.") : null, ...dates.map((group) => dateCard(backup, group)), backup.weeks.length > 0 ? h("h2", { class: "section-title" }, "Your weeks") : null, ...backup.weeks.map((week) => weekCard(backup, week)), backup.extras.length > 0 ? h("h2", { class: "section-title" }, "Other recordings") : null, ...backup.extras.map((entry) => extraCard(backup, entry)));
 	app.replaceChildren(head, h("div", { class: "columns" }, aims, days));
 	heading.focus();
 }
@@ -12233,6 +12945,10 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+.problems ul + p {
+  margin-top: 12px;
+}
+
 .columns {
   padding: 48px 0 64px;
   display: grid;
@@ -12459,6 +13175,162 @@ button:disabled {
   font-size: 14px;
   line-height: 1.45;
   color: var(--dim);
+}
+
+/* The daily routine and every number (spec §10.6, §10.7) */
+
+.routine {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.routine-day {
+  gap: 8px;
+}
+
+.step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+
+.step-name {
+  flex: 1 1 0;
+  min-width: 9ch;
+  font-size: 15px;
+  color: var(--bright);
+  overflow-wrap: anywhere;
+}
+
+.step-milestone {
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: 17px;
+  line-height: 1.4;
+}
+
+.step-value {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--dim);
+}
+
+.was {
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+.mark {
+  align-self: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 2px solid var(--rail);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mark.done {
+  border-color: var(--fill);
+  background: var(--fill);
+  color: var(--on-fill);
+}
+
+.mark .icon {
+  width: 10px;
+  height: 10px;
+  stroke-width: 3;
+}
+
+h3.caption {
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.count-total {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--bright);
+  overflow-wrap: anywhere;
+}
+
+.numbers summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--accent-link);
+  list-style: none;
+  cursor: pointer;
+}
+
+.numbers summary::-webkit-details-marker {
+  display: none;
+}
+
+.numbers summary .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.numbers[open] summary .icon {
+  transform: rotate(180deg);
+}
+
+.numbers-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.numbers-list li {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.number-day {
+  font-weight: 500;
+  color: var(--bright);
+}
+
+.number-value {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  text-align: right;
+  color: var(--bright);
+}
+
+.number-from,
+.number-note {
+  grid-column: 1 / -1;
+}
+
+.number-from {
+  color: var(--dim);
+}
+
+.number-note {
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Players */

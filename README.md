@@ -1,6 +1,6 @@
 # YearWeGo Reader
 
-Open a YearWeGo backup on your own computer, without the app. You get your Logbook back: where you’re headed, every day’s intention, whether you did it, your answer, and every recording. One button saves all of it as ordinary files.
+Open a YearWeGo backup on your own computer, without the app. You get your Logbook back: where you’re headed, your daily routine, every number you counted, every day’s intention, whether you did it, your answer, and every recording. One button saves all of it as ordinary files.
 
 - **One file.** `dist/yearwego-reader.html` holds everything it needs. Save it anywhere and open it in Safari, Chrome, Firefox, or Edge, even with no internet connection.
 - **Your backup stays with you.** The page is built not to send anything over the network. Its Content-Security-Policy (`connect-src 'none'`) makes your browser refuse every fetch, upload, beacon, and socket the page tries, and every WebRTC connection where the browser supports blocking it. The code never navigates away. You can see the policy in your browser’s developer tools, and **How to audit** below shows how to check the rest.
@@ -15,7 +15,7 @@ Open a YearWeGo backup on your own computer, without the app. You get your Logbo
 4. Read and play your entries, or select **Download everything** for one zip with:
    - `recordings/<date>-<kind>.aac`, every recording as an AAC audio file;
    - `covers/<date>-journey.jpg` and `covers/<date>-milestone.jpg`, each photo you chose as a cover, as a JPEG image;
-   - `logbook.md`, everything in words: where you’re headed and your journeys, every day, newest first, then your weeks and any other recordings;
+   - `logbook.md`, everything in words: where you’re headed, your daily routine, every count with each number, its day, and its note, your journeys, every day, newest first, then your weeks and any other recordings, and anything that couldn’t be opened;
    - `logbook.json`, the same as plain JSON.
 
 If something unzipped your backup into two files (`….yearwego.header.json` and `….yearwego.data.encrypted`), choose both at once.
@@ -24,7 +24,7 @@ If something unzipped your backup into two files (`….yearwego.header.json` and
 
 The SHA-256 of `dist/yearwego-reader.html` for this version is:
 
-<!-- sha256 -->`680f275cfddf4a9915957429661e62b7a4372821ce1785196fec0dc64689fc3b`<!-- /sha256 -->
+<!-- sha256 -->`7d74741d1ffd1a63c4e56cd5b4c2baeafe518f98ef1ab46fb7abab10fcd56b57`<!-- /sha256 -->
 
 On a Mac or Linux: `shasum -a 256 yearwego-reader.html`. On Windows: `certutil -hashfile yearwego-reader.html SHA256`.
 
@@ -34,9 +34,9 @@ A copy saved from an earlier version has an earlier SHA-256. Every published one
 
 You don’t have to take our word for any of this. Everything the page does can be checked.
 
-- **Read the code.** `src/` is about 4,200 lines of TypeScript and 1,200 lines of CSS.
-  - `src/core/` (about 3,100 lines) is the reader itself, with no DOM: open the archive, check the manifest, unlock the keys, read the database, decrypt words, audio, and cover photos, and build the export.
-  - `src/ui/` (about 1,100 lines) is the one page: the form, the opening steps, your Logbook, the players, the theme switch, and the download. `src/ui/icons.ts` holds the wordmark and the Lucide icons as SVG path data.
+- **Read the code.** `src/` is about 5,200 lines of TypeScript and 1,400 lines of CSS.
+  - `src/core/` (about 3,900 lines) is the reader itself, with no DOM: open the archive, check the manifest, unlock the keys, read the database, decrypt words, numbers, audio, and cover photos, work out your counts and your daily routine, and build the export.
+  - `src/ui/` (about 1,300 lines) is the one page: the form, the opening steps, your Logbook, the players, the theme switch, and the download. `src/ui/icons.ts` holds the wordmark and the Lucide icons as SVG path data.
   - The built page carries this code unminified, with its names and layout, so what you read in `src/` is what you’ll find in the file.
 - **Rebuild it.** `npm ci && npm run build` makes a byte-for-byte identical `dist/yearwego-reader.html`, with the SHA-256 above.
 - **Check the live copy.** `curl -o page.html https://reader.yearwego.com/ && npm run verify -- page.html` compares it with this repository, offline:
